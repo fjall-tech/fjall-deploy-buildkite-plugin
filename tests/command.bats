@@ -286,6 +286,17 @@ restub_agent_tools() {
   stub_agent_tools
 }
 
+# The agent's tools for one run of the hook, whose CLI writes a notice and
+# records its path in notice-path, and whose ci-notice.mjs, run on that path
+# alone, runs the command $1.
+stub_notice_reader() {
+  restub_agent_tools
+  unstub fjall || true
+  unstub node || true
+  stub fjall "--version : echo 'fjall/0.88.3'" ":: echo '{}' > \"\${FJALL_CI_NOTICE_FILE}\"; echo \"\${FJALL_CI_NOTICE_FILE}\" > '${BATS_TEST_TMPDIR}/notice-path'; $(credential_report cli)"
+  stub node "--version : echo 'v${HOOK_NODE_VERSION}'" "$PWD/ci-notice.mjs * : [ \"\$2\" = \"\$(cat '${BATS_TEST_TMPDIR}/notice-path')\" ] || exit 9; $1"
+}
+
 setup() {
   load "$BATS_PLUGIN_PATH/load.bash"
 
@@ -344,6 +355,9 @@ teardown() {
   assert_success
   assert_line "installed fjall@${FJALL_CLI_DEFAULT_MAJOR}"
   assert_line "cli received: ci run deploy my-app --non-interactive"
+  assert_line "No verdict on the key's expiry, since the CLI wrote no notice, as one before 41.0.0 or a run that stops before the web app judges its key writes none."
+  run grep -E '^FJALL_CI_NOTICE_FILE=/.+/notice\.json$' "$BATS_TEST_TMPDIR/cli-env"
+  assert_success
 }
 
 @test "Deploys with infra-only mode" {
@@ -411,6 +425,9 @@ teardown() {
   assert_success
   assert_line "cli received: org deploy --non-interactive --verbose"
   refute_output --partial "ci run"
+  refute_output --partial "verdict on the key's expiry"
+  run grep -Fx 'FJALL_CI_NOTICE_FILE=' "$BATS_TEST_TMPDIR/cli-env"
+  assert_success
 }
 
 @test "organisation no-cascade routes with --no-cascade on the org leaf" {
@@ -902,6 +919,49 @@ teardown() {
   assert_success
 }
 
+# ci-notice.mjs reads the notice without the job token or the step's AWS
+# keys, and the warning it prints goes up as a warning annotation keyed by job.
+@test "the key expiry warning ci-notice.mjs prints is annotated by job" {
+  stub_notice_reader "echo 'The key expires in 9 days.'; $(credential_report reader) >&2"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result success : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "annotate --style warning --context fjall-key-runway-job-7 * : echo \"annotation: \$6\""
+  export BUILDKITE_JOB_ID="job-7"
+  for name in BUILDKITE_AGENT_ACCESS_TOKEN AWS_ACCESS_KEY_ID; do export "${name}=the step's"; done
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "$PWD/hooks/command"
+
+  unstub buildkite-agent
+  assert_success
+  assert_line "annotation: **my-app**: The key expires in 9 days."
+  assert_line "cli holds BUILDKITE_AGENT_ACCESS_TOKEN"
+  assert_line "cli holds AWS_ACCESS_KEY_ID"
+  refute_output --partial "reader holds"
+  run test -e "$(dirname "$(cat "$BATS_TEST_TMPDIR/notice-path")")"
+  assert_failure
+}
+
+# Exit 20 is ci-notice.mjs's answer for a notice that owes no warning. Any
+# other ending, an exit 1 or an exit 0 that printed nothing, is no verdict.
+@test "ci-notice.mjs exit 20 posts nothing, and any other ending is no verdict" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  stub_notice_reader "exit 20"
+  run "$PWD/hooks/command"
+  assert_success
+  refute_output --partial "verdict on the key's expiry"
+  refute_output --partial "not annotated"
+
+  for ending in "exit 1:1" "true:0"; do
+    stub_notice_reader "${ending%:*}"
+    run "$PWD/hooks/command"
+    assert_success
+    assert_line "No verdict on the key's expiry, since ci-notice.mjs read no notice (exit ${ending##*:})."
+    refute_output --partial "not annotated"
+  done
+}
+
 # L3 (design § 5.1) — deploy-target maps to `--target` (the precise credential
 # where) on the app path, distinct from `environment` (the stage selector).
 @test "deploy-target routes to --target on the app path" {
@@ -1113,7 +1173,8 @@ teardown() {
 
 # The hook's own variables are lower-case, so a variable the job exports
 # reaches the CLI, and with it the job's infrastructure.ts and image builds,
-# as the job set it, whatever name the hook once gave one of its own. A
+# as the job set it, whatever name the hook once gave one of its own, unless
+# it is one the hook's header says the hook sets on purpose. A
 # property the plugin is given still reaches the CLI as its flag. These three
 # runs between them set every variable the hook has: the Node bootstrap's,
 # the `auto` install's, and the tier path's, where an upper-case
@@ -1169,16 +1230,18 @@ teardown() {
 }
 
 # The class, for a variable added later: the hook sets no upper-case name
-# but PATH, which hands the CLI a bootstrapped Node, and FJALL_API_KEY, the
-# token's own name, in any form variables_set_in reads, which covers every
-# form the hook uses. A name set in a form it does not read goes unseen, so
-# a variable the hook sets in a new form needs the helper taught that form.
-@test "the hook sets no upper-case variable but PATH and FJALL_API_KEY" {
+# but PATH, which hands the CLI a bootstrapped Node, FJALL_API_KEY, the
+# token's own name, and FJALL_CI_NOTICE_FILE, the notice file it reads back,
+# in any form variables_set_in reads, which covers every form the hook uses.
+# A name set in a form it does not read goes unseen, so a variable the hook
+# sets in a new form needs the helper taught that form.
+@test "the hook sets no upper-case variable but PATH, FJALL_API_KEY and FJALL_CI_NOTICE_FILE" {
   local names
   names="$(variables_set_in "$PWD/hooks/command" | sort -u)"
   [ -n "${names}" ]
   run grep -E '^[A-Z]' <<< "${names}"
   assert_output "FJALL_API_KEY
+FJALL_CI_NOTICE_FILE
 PATH"
 }
 
@@ -2753,7 +2816,8 @@ assert_summary_files_removed() {
     unstub buildkite-agent
     unstub node
     assert_equal "${status}" "${code}"
-    assert_equal "${lines[-2]}" "cli exits ${code}"
+    assert_equal "${lines[-3]}" "cli exits ${code}"
+    assert_equal "${lines[-2]}" "No verdict on the key's expiry, since the CLI wrote no notice, as one before 41.0.0 or a run that stops before the web app judges its key writes none."
     assert_equal "${lines[-1]}" "No build summary, since docker is not on this agent's PATH."
   done
 }

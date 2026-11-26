@@ -200,6 +200,8 @@ A cancelled run that ended on a failure the cancel didn't cause, such as a call 
 
 A run that builds images also posts their [build summary](#build-summary) as an info annotation, whatever its result, and uploads the builder's record of them as an artifact unless `build-record` is `false`.
 
+The plugin hands the CLI `FJALL_CI_NOTICE_FILE` in place of any the job exports. On an application target it names a file for the key's runway, and on a tier target it is empty. With CLI 41.0.0 or later, the plugin posts a warning annotation whose context is `fjall-key-runway-<job id>` for a key inside its last 14 days, one whose expiry the CLI couldn't read, and one the web app refused at sign in, as it refuses an expired key. A run that stops before the web app judges its key, such as one the CLI refuses before it signs in, writes no notice, so the step logs no verdict on the key's expiry rather than a pass.
+
 ## Build summary
 
 After the CLI ends, whether the run passed, failed or stopped with a plan pending, the plugin posts an info annotation with one table, a row for each image the run built. It reads the `fjall` builder's own history (`docker buildx history`), never the CLI's output, so it works with any `cli-version`. It never changes the step's exit status. Its reads stop after 30 seconds, so it adds little more than that to the step. It needs Docker with buildx 0.21.0 or later on the agent. A destroy posts no summary, and neither does a tier deploy or any other run that built no image.

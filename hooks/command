@@ -58,9 +58,9 @@ node_sha256_arm64="dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca3
 # Read plugin configuration. Every variable the hook sets for itself has a
 # lower-case name, where a job's own are upper-case by convention, so each
 # upper-case variable the job exports reaches the CLI, and with it the job's
-# infrastructure.ts and image builds, as the job set it. What the hook does
-# change for the CLI it changes on purpose: PATH on the Node bootstrap path,
-# FJALL_API_KEY when it fetches the token, and the directory the CLI runs in.
+# infrastructure.ts and image builds, as the job set it. On purpose, the hook
+# sets PATH on the Node bootstrap path, FJALL_API_KEY when it fetches the
+# token, FJALL_CI_NOTICE_FILE on every run, and the directory the CLI runs in.
 cmd="${BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND:-deploy}"
 target="${BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET:-}"
 service="${BUILDKITE_PLUGIN_FJALL_DEPLOY_SERVICE:-}"
@@ -484,6 +484,12 @@ if [ -z "${FJALL_API_KEY:-}" ] && command -v buildkite-agent > /dev/null 2>&1; t
   FJALL_API_KEY="$(buildkite-agent secret get FJALL_API_KEY)"
 fi
 
+# Every temporary path the hook makes is removed on exit, a set -e abort
+# included, so a persistent self-hosted agent keeps none per build. Each starts
+# empty, so an exit before it is made removes nothing a job exported.
+node_tmp="" notice_dir="" log_file=""
+trap 'rm -rf -- ${node_tmp:+"${node_tmp}"} ${notice_dir:+"${notice_dir}"} ${log_file:+"${log_file}"}' EXIT
+
 # Bootstrap Node when the agent's runtime is below the wrapper's floor (or
 # absent). Fetch the pinned build, verify its SHA-256 before extracting, and
 # prepend it to PATH so `npm`/`fjall` resolve to it. A digest mismatch aborts
@@ -525,10 +531,6 @@ if [ "${node_agent_version}" != "${node_floor}" ] && [ "${node_lowest}" = "${nod
   node_dist="node-v${node_version}-linux-${node_arch}"
   node_tarball="${node_dist}.tar.xz"
   node_tmp="$(mktemp -d)"
-  # Reap the extracted tree on exit — including a set -e abort at the digest
-  # gate — so a persistent self-hosted agent does not accumulate a Node tree per
-  # build. Armed only once the dir exists, so the earlier exits never fire it.
-  trap 'rm -rf "${node_tmp:-}"' EXIT
   # The download is bounded, as Fjall's own CI bounds the same one: a transfer
   # that stalls below 1 KB/s for a minute is cut and retried, with curl's
   # backoff, as is a transient failure; no attempt outlives --max-time, and
@@ -547,9 +549,9 @@ if [ "${node_agent_version}" != "${node_floor}" ] && [ "${node_lowest}" = "${nod
   echo "Bootstrapped Node ${node_version}"
 fi
 
-# npm, the engine resolver, the version check, the supersede check and the
-# build summary run without the job token, which could fetch the deploy token
-# again, and without the AWS keys a step's environment may carry.
+# Every command the hook runs through install_step runs without the job
+# token, which could fetch the deploy token again, and without the AWS keys a
+# step's environment may carry.
 install_step() {
   (
     unset BUILDKITE_AGENT_ACCESS_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
@@ -904,11 +906,21 @@ if [ "${supersede}" = "true" ] && command -v buildkite-agent > /dev/null 2>&1; t
   fi
 fi
 
+# `fjall ci run` writes its key's runway here. A tier verb reads none.
+notice_file=""
+if [ -z "${tier_noun}" ]; then
+  if notice_dir="$(mktemp -d)" && [ -n "${notice_dir}" ]; then
+    notice_file="${notice_dir}/notice.json"
+  else
+    echo "No verdict on the key's expiry, since the notice's temporary directory could not be made."
+  fi
+fi
+
 log_file="$(mktemp)"
 start=$(date +%s)
 
 set +e
-run_cli "${args[@]}" 2>&1 | tee "${log_file}"
+FJALL_CI_NOTICE_FILE="${notice_file}" run_cli "${args[@]}" 2>&1 | tee "${log_file}"
 exit_code=${PIPESTATUS[0]}
 set -e
 
@@ -966,7 +978,32 @@ if command -v buildkite-agent > /dev/null 2>&1; then
   fi
 fi
 
-# After the result is recorded, so the summary can never stand in its way.
+# Once the result is recorded, ci-notice.mjs reads the notice. Its answer is
+# exit 0 with the warning the notice owes, which goes up as a warning
+# annotation keyed by job, or exit 20 for a notice that owes none. Anything
+# else is no verdict, never a pass. It runs through install_step, so it holds
+# neither token nor the step's AWS keys.
+report_key_runway() (
+  [ -n "${notice_file}" ] || return 0
+  if [ ! -f "${notice_file}" ]; then
+    echo "No verdict on the key's expiry, since the CLI wrote no notice, as one before 41.0.0 or a run that stops before the web app judges its key writes none."
+    return 0
+  fi
+  notice_status=0
+  warning="$(install_step node "${plugin_dir}/ci-notice.mjs" "${notice_file}")" || notice_status=$?
+  if [ "${notice_status}" -eq 20 ]; then
+    return 0
+  elif [ "${notice_status}" -ne 0 ] || [ -z "${warning}" ]; then
+    echo "No verdict on the key's expiry, since ci-notice.mjs read no notice (exit ${notice_status})."
+  elif command -v buildkite-agent > /dev/null 2>&1 && [ -n "${BUILDKITE_JOB_ID:-}" ]; then
+    buildkite-agent annotate --style warning --context "fjall-key-runway-${BUILDKITE_JOB_ID}" "**${target}**: ${warning}" || true
+  else
+    echo "The key's expiry warning is not annotated, since this job has no buildkite-agent or no BUILDKITE_JOB_ID."
+  fi
+)
+
+# After the result is recorded, so neither report can stand in its way.
+report_key_runway || true
 report_build_summary || true
 
 exit "${exit_code}"
