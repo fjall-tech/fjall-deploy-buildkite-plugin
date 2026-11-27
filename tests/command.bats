@@ -287,14 +287,14 @@ restub_agent_tools() {
 }
 
 # The agent's tools for one run of the hook, whose CLI writes a notice and
-# records its path in notice-path, and whose ci-notice.mjs, run on that path
-# alone, runs the command $1.
+# records its path in notice-path, and whose ci-notice.mjs, run with --state
+# on that path alone, runs the command $1.
 stub_notice_reader() {
   restub_agent_tools
   unstub fjall || true
   unstub node || true
   stub fjall "--version : echo 'fjall/0.88.3'" ":: echo '{}' > \"\${FJALL_CI_NOTICE_FILE}\"; echo \"\${FJALL_CI_NOTICE_FILE}\" > '${BATS_TEST_TMPDIR}/notice-path'; $(credential_report cli)"
-  stub node "--version : echo 'v${HOOK_NODE_VERSION}'" "$PWD/ci-notice.mjs * : [ \"\$2\" = \"\$(cat '${BATS_TEST_TMPDIR}/notice-path')\" ] || exit 9; $1"
+  stub node "--version : echo 'v${HOOK_NODE_VERSION}'" "$PWD/ci-notice.mjs --state * : [ \"\$3\" = \"\$(cat '${BATS_TEST_TMPDIR}/notice-path')\" ] || exit 9; $1"
 }
 
 setup() {
@@ -922,10 +922,11 @@ teardown() {
 # ci-notice.mjs reads the notice without the job token or the step's AWS
 # keys, and the warning it prints goes up as a warning annotation keyed by job.
 @test "the key expiry warning ci-notice.mjs prints is annotated by job" {
-  stub_notice_reader "echo 'The key expires in 9 days.'; $(credential_report reader) >&2"
+  stub_notice_reader "printf 'warn\nThe key expires in 9 days.\n'; $(credential_report reader) >&2"
   stub buildkite-agent \
     "meta-data set fjall-deploy:result success : true" \
     "meta-data set fjall-deploy:duration * : true" \
+    "meta-data set fjall-deploy:key-runway warn : true" \
     "annotate --style warning --context fjall-key-runway-job-7 * : echo \"annotation: \$6\""
   export BUILDKITE_JOB_ID="job-7"
   for name in BUILDKITE_AGENT_ACCESS_TOKEN AWS_ACCESS_KEY_ID; do export "${name}=the step's"; done
@@ -944,22 +945,55 @@ teardown() {
 }
 
 # Exit 20 is ci-notice.mjs's answer for a notice that owes no warning. Any
-# other ending, an exit 1 or an exit 0 that printed nothing, is no verdict.
+# other ending, an exit 1, or an exit 0 that printed no state or no warning,
+# is no verdict, and records no state.
 @test "ci-notice.mjs exit 20 posts nothing, and any other ending is no verdict" {
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
-  stub_notice_reader "exit 20"
+  stub_notice_reader "echo pass; exit 20"
   run "$PWD/hooks/command"
   assert_success
   refute_output --partial "verdict on the key's expiry"
   refute_output --partial "not annotated"
 
-  for ending in "exit 1:1" "true:0"; do
+  for ending in "printf 'warn\nThe key expires in 9 days.\n'; exit 1:1" "true:0" "echo warn:0"; do
     stub_notice_reader "${ending%:*}"
+    stub buildkite-agent \
+      "meta-data set fjall-deploy:result success : true" \
+      "meta-data set fjall-deploy:duration * : true"
     run "$PWD/hooks/command"
+    unstub buildkite-agent
     assert_success
     assert_line "No verdict on the key's expiry, since ci-notice.mjs read no notice (exit ${ending##*:})."
     refute_output --partial "not annotated"
   done
+}
+
+# The notice's state goes up as fjall-deploy:key-runway, for a tool that
+# reads no annotation. A pass records its state and posts nothing, and a write
+# that fails stands in the way of neither the warning nor the step.
+@test "the notice's state goes up as fjall-deploy:key-runway, and a failed write changes nothing else" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_JOB_ID="job-7"
+  stub_notice_reader "printf 'pass\nstray\n'; exit 20"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result success : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "meta-data set fjall-deploy:key-runway pass : echo 'state recorded'"
+  run "$PWD/hooks/command"
+  unstub buildkite-agent
+  assert_success
+  assert_line "state recorded"
+
+  stub_notice_reader "printf 'warn\nThe key expires in 9 days.\n'"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result success : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "meta-data set fjall-deploy:key-runway warn : exit 1" \
+    "annotate --style warning --context fjall-key-runway-job-7 * : echo \"annotation: \$6\""
+  run "$PWD/hooks/command"
+  unstub buildkite-agent
+  assert_success
+  assert_line "annotation: **my-app**: The key expires in 9 days."
 }
 
 # L3 (design § 5.1) — deploy-target maps to `--target` (the precise credential

@@ -978,11 +978,13 @@ if command -v buildkite-agent > /dev/null 2>&1; then
   fi
 fi
 
-# Once the result is recorded, ci-notice.mjs reads the notice. Its answer is
-# exit 0 with the warning the notice owes, which goes up as a warning
-# annotation keyed by job, or exit 20 for a notice that owes none. Anything
-# else is no verdict, never a pass. It runs through install_step, so it holds
-# neither token nor the step's AWS keys.
+# Once the result is recorded, ci-notice.mjs reads the notice. Its first line
+# is the notice's state word, which goes up as fjall-deploy:key-runway for
+# a tool that reads no annotation. Then it exits 0 with the warning the
+# notice owes, which goes up as a warning annotation keyed by job, or exits 20
+# for a notice that owes none. Anything else is no verdict, never a pass, and
+# records nothing. It runs through install_step, so it holds neither token nor
+# the step's AWS keys.
 report_key_runway() (
   [ -n "${notice_file}" ] || return 0
   if [ ! -f "${notice_file}" ]; then
@@ -990,11 +992,24 @@ report_key_runway() (
     return 0
   fi
   notice_status=0
-  warning="$(install_step node "${plugin_dir}/ci-notice.mjs" "${notice_file}")" || notice_status=$?
-  if [ "${notice_status}" -eq 20 ]; then
-    return 0
-  elif [ "${notice_status}" -ne 0 ] || [ -z "${warning}" ]; then
+  answer="$(install_step node "${plugin_dir}/ci-notice.mjs" --state "${notice_file}")" || notice_status=$?
+  state="${answer%%$'\n'*}"
+  warning="${answer#"${state}"}"
+  warning="${warning#$'\n'}"
+  case "${notice_status}" in
+    0) [ -n "${warning}" ] || state="" ;;
+    20) warning="" ;;
+    *) state="" ;;
+  esac
+  if [ -z "${state}" ]; then
     echo "No verdict on the key's expiry, since ci-notice.mjs read no notice (exit ${notice_status})."
+    return 0
+  fi
+  if command -v buildkite-agent > /dev/null 2>&1; then
+    buildkite-agent meta-data set "fjall-deploy:key-runway" "${state}" || true
+  fi
+  if [ -z "${warning}" ]; then
+    return 0
   elif command -v buildkite-agent > /dev/null 2>&1 && [ -n "${BUILDKITE_JOB_ID:-}" ]; then
     buildkite-agent annotate --style warning --context "fjall-key-runway-${BUILDKITE_JOB_ID}" "**${target}**: ${warning}" || true
   else

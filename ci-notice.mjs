@@ -6,6 +6,10 @@
  * exits 0. For a pass or a key that never expires it exits 20, which node
  * never exits with on its own.
  *
+ * Run as `ci-notice.mjs --state <file>`, it first prints the notice's state
+ * word on a line of its own, which the Buildkite plugin records as the build's
+ * `fjall-deploy:key-runway` meta data, and then answers as above.
+ *
  * The schema is CiNoticeSchema in fjall's cli/src/operations/ci/tokenRunway.ts.
  * The Buildkite plugin and the GitHub action each run this module with no
  * package installed, so it can't import the schema and checks the same rules
@@ -22,6 +26,7 @@ const MINT_FIX =
   "Mint a deploy token in the fjall web app (Settings → CI/CD Tokens)";
 const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const OWES_NONE_EXIT = 20;
+const STATE_FLAG = "--state";
 
 /** The keys each state's notice carries beside version, state and checkedAt. */
 const STATE_KEYS = {
@@ -86,9 +91,10 @@ export function ciNoticeWarning(notice) {
 }
 
 function main() {
+  const stateFirst = process.argv[2] === STATE_FLAG;
   let text = "";
   try {
-    text = readFileSync(process.argv[2] ?? "", "utf8");
+    text = readFileSync(process.argv[stateFirst ? 3 : 2] ?? "", "utf8");
   } catch (err) {
     console.error(
       `ci-notice: the notice file could not be read (${err?.code}).`,
@@ -100,7 +106,12 @@ function main() {
     console.error("ci-notice: the notice file holds no notice this judges.");
     process.exit(1);
   }
-  if (warning === undefined) process.exit(OWES_NONE_EXIT);
+  if (stateFirst) console.log(notice.state);
+  // exitCode, not exit(), so the state line reaches a pipe before node ends.
+  if (warning === undefined) {
+    process.exitCode = OWES_NONE_EXIT;
+    return;
+  }
   console.log(warning);
 }
 
