@@ -185,9 +185,13 @@ assert_cli_was_given_the_job_values() {
 # Every variable name a bash script sets, one per line, as its text shows
 # them, in the forms this hook writes. A line whose first non-blank
 # character is # is skipped, however it ends, unless it continues the line
-# before; any other line that ends in an odd number of backslashes is joined
-# to the next. Each line then gives: an assignment (NAME=, NAME+=, NAME[…]=), a
-# command's prefix assignment included; the name given to printf -v; the
+# before. The text inside each pair of quotes is then blanked, all but a
+# command substitution inside double quotes, and so is a comment from an
+# unquoted # at the start of a line or after a blank. A line with no such
+# comment that ends in an odd number of backslashes is joined to the next.
+# Each line then gives: an assignment (NAME=,
+# NAME+=, NAME[…]=), a command's prefix assignment included; the name given to
+# printf -v, read from the line before it was blanked; the
 # names given to read while each option that takes an argument is a word of
 # its own; the variable of a for … in loop; the names given to local,
 # declare, typeset, readonly or export; and every word of every for list
@@ -197,26 +201,55 @@ assert_cli_was_given_the_job_values() {
 # unseen: ${NAME:=…}; an arithmetic assignment not spelled NAME= or NAME+=
 # ((( NAME = 0 )), (( NAME++ )), let NAME++); mapfile and readarray; a read
 # whose options are grouped before an option argument (read -rd '' NAME),
-# or whose option argument holds a space; getopts, select and coproc; a for
-# loop with no in list; a nameref's target; a name written in quotes, but
-# printf -v's; a word a for list takes from an expansion; and a name made at
-# run time other than through such a for list (export "${name}=…", eval,
-# printf -v "$1"). The hook uses none of those forms. A word that only looks
-# like a form it reads, in a string, a trailing comment, a heredoc or a
-# declaration that only prints a name (declare -p NAME), can be read as a
-# name, so an upper-case one there fails the test it feeds, never passes it.
+# or whose option argument holds a blank that breaks no shell word, as an
+# escaped blank, one in an unquoted ${…} or $(…), or one in a $(…) within
+# double quotes; a name after a word holding such a blank in a list given to
+# local, declare, typeset, readonly or export; getopts, select
+# and coproc; a for loop with no in list; a nameref's target; a name written
+# in quotes, but printf -v's; a second printf -v on one line; a backquoted
+# command, a command substitution inside another, or a case arm's ), within
+# double quotes; whatever follows a # after a blank inside an unquoted ${…},
+# or after an escaped blank; a word a for list takes from an expansion; and a
+# name made at run time other than through such a for list (export
+# "${name}=…", eval, printf -v "$1"). The hook uses none of those forms. A
+# word that only looks like a form it reads, in a heredoc, in a comment after
+# ;, &, |, ( or ), or in a declaration that only prints a name
+# (declare -p NAME), can be read as a name, so an upper-case one there fails
+# the test it feeds, never passes it. A line that ends inside a quote, as a
+# string that spans lines or \' in $'…' leaves one, prints
+# QUOTE_LEFT_OPEN_ON_LINE_<n>, which fails that test too. These limits were
+# read on 28 November 2026.
 variables_set_in() {
   awk '
-    BEGIN { quote = sprintf("%c", 39) }
+    BEGIN { quote = sprintf("%c", 39); sep = "[[:space:];&|()]" }
+    function unquoted(s,    out, n, i, c, q, inner, depth) {
+      out = ""; q = ""; inner = 0; depth = 0; cut = 0; n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (q == "\"" && !inner && substr(s, i, 2) == "$(") { q = ""; inner = 1; out = out "$("; i++; continue }
+        if (q == "" && inner && c == "(") depth++
+        if (q == "" && inner && c == ")" && depth-- == 0) { q = "\""; inner = 0; depth = 0; out = out c; continue }
+        if (q == "" && c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/)) { cut = 1; break }
+        if (q == "" && c == "\\") { out = out substr(s, i, 2); i++; continue }
+        if (q == "") { if (c == "\"" || c == quote) q = c; out = out c; continue }
+        if (c == q) { q = ""; out = out c; continue }
+        if (q == "\"" && c == "\\" && i < n) { out = out ".."; i++; continue }
+        out = out "."
+      }
+      left_open = inner ? "\"" : q
+      return out
+    }
     held == "" && /^[[:space:]]*#/ { next }
     {
       line = held $0
       held = ""
-      if (match(line, /\\+$/) && RLENGTH % 2 == 1) {
+      bare = unquoted(line)
+      if (!cut && match(line, /\\+$/) && RLENGTH % 2 == 1) {
         held = substr(line, 1, length(line) - 1)
         next
       }
-      rest = line
+      if (left_open != "") print "QUOTE_LEFT_OPEN_ON_LINE_" NR
+      rest = bare
       while (match(rest, /(^|[^A-Za-z0-9_$-])[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?[+]?=/)) {
         name = substr(rest, RSTART, RLENGTH)
         sub(/^[^A-Za-z_]/, "", name)
@@ -224,10 +257,12 @@ variables_set_in() {
         print name
         rest = substr(rest, RSTART + RLENGTH)
       }
-      count = split(line, word, /[[:space:];&|()]+/)
+      count = split(bare, word, sep "+")
       for (i = 1; i <= count; i++) {
         if (word[i] == "printf" && word[i + 1] == "-v") {
-          target = word[i + 2]
+          match(bare, "(^|" sep ")printf[[:space:]]+-v[[:space:]]+")
+          target = substr(line, RSTART + RLENGTH)
+          sub(sep ".*", "", target)
           gsub(/"/, "", target)
           gsub(quote, "", target)
           if (target ~ /^[$]/) {
@@ -946,8 +981,9 @@ teardown() {
 
 # Exit 20 is ci-notice.mjs's answer for a notice that owes no warning. Any
 # other ending, an exit 1, or an exit 0 that printed no state or no warning,
-# is no verdict, and records no state.
-@test "ci-notice.mjs exit 20 posts nothing, and any other ending is no verdict" {
+# is no verdict, which goes up as the state unread with a warning of its own,
+# never the reader's.
+@test "ci-notice.mjs exit 20 posts nothing, and any other ending is no verdict, recorded as unread" {
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
   stub_notice_reader "echo pass; exit 20"
   run "$PWD/hooks/command"
@@ -955,17 +991,45 @@ teardown() {
   refute_output --partial "verdict on the key's expiry"
   refute_output --partial "not annotated"
 
+  export BUILDKITE_JOB_ID="job-7"
   for ending in "printf 'warn\nThe key expires in 9 days.\n'; exit 1:1" "true:0" "echo warn:0"; do
     stub_notice_reader "${ending%:*}"
     stub buildkite-agent \
       "meta-data set fjall-deploy:result success : true" \
-      "meta-data set fjall-deploy:duration * : true"
+      "meta-data set fjall-deploy:duration * : true" \
+      "meta-data set fjall-deploy:key-runway unread : echo 'state recorded'" \
+      "annotate --style warning --context fjall-key-runway-job-7 * : echo \"annotation: \$6\""
     run "$PWD/hooks/command"
     unstub buildkite-agent
     assert_success
     assert_line "No verdict on the key's expiry, since ci-notice.mjs read no notice (exit ${ending##*:})."
-    refute_output --partial "not annotated"
+    assert_line "state recorded"
+    assert_line "annotation: **my-app**: Could not read the notice on when the Fjall API key this job presents expires, so this run can't warn before it does. The step log says why."
+    refute_output --partial "The key expires in 9 days."
   done
+}
+
+# A notice directory the hook can't make is no verdict too, recorded as unread
+# with the same warning, while mktemp still makes the hook's other files.
+@test "a notice directory that can't be made is recorded as unread" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_JOB_ID="job-7"
+  mkdir -p "$BATS_TEST_TMPDIR/no-dirs"
+  printf '%s\n' '#!/usr/bin/env bash' '[ "${1-}" != -d ] || exit 1' "exec '$(command -v mktemp)' \"\$@\"" > "$BATS_TEST_TMPDIR/no-dirs/mktemp"
+  chmod +x "$BATS_TEST_TMPDIR/no-dirs/mktemp"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result success : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "meta-data set fjall-deploy:key-runway unread : echo 'state recorded'" \
+    "annotate --style warning --context fjall-key-runway-job-7 * : echo \"annotation: \$6\""
+
+  PATH="$BATS_TEST_TMPDIR/no-dirs:${PATH}" run "$PWD/hooks/command"
+
+  unstub buildkite-agent
+  assert_success
+  assert_line "No verdict on the key's expiry, since the notice's temporary directory could not be made."
+  assert_line "state recorded"
+  assert_line "annotation: **my-app**: Could not read the notice on when the Fjall API key this job presents expires, so this run can't warn before it does. The step log says why."
 }
 
 # The notice's state goes up as fjall-deploy:key-runway, for a tool that
@@ -1277,6 +1341,41 @@ teardown() {
   assert_output "FJALL_API_KEY
 FJALL_CI_NOTICE_FILE
 PATH"
+}
+
+# A word in quotes or in a comment after a blank is no name, however it
+# reads, and a backslash ending such a comment joins nothing. A quoted
+# printf -v target and a command substitution inside double quotes are still
+# read, and a line left inside a quote or a substitution names itself.
+@test "variables_set_in reads no name from quoted text or a comment after a blank" {
+  cat > "$BATS_TEST_TMPDIR/quoted.sh" <<'SCRIPT'
+echo "Could not read the notice on the Fjall API key"
+echo 'read FOO'
+note="set BAR=1"
+BAZ=1 # read QUX, the key's
+for name in KEPT; do :; done
+printf -v "${name}" '%s' x
+answer="$(TOLD=1 reader "${file}" "read WORDS") read LATER"
+echo "say \"read ESCAPED\"" \"read BARE '$(read SINGLE)'
+run # a comment ends here \
+JOINED=1
+xprintf -v wrong; printf -v RIGHT x
+held="$(
+echo "left open
+SCRIPT
+  run variables_set_in "$BATS_TEST_TMPDIR/quoted.sh"
+  assert_success
+  assert_output "note
+BAZ
+name
+answer
+TOLD
+JOINED
+RIGHT
+QUOTE_LEFT_OPEN_ON_LINE_12
+held
+QUOTE_LEFT_OPEN_ON_LINE_13
+KEPT"
 }
 
 # A secret the store cannot answer stops the step before anything is

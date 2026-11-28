@@ -908,11 +908,12 @@ fi
 
 # `fjall ci run` writes its key's runway here. A tier verb reads none.
 notice_file=""
+notice_unmade=""
 if [ -z "${tier_noun}" ]; then
   if notice_dir="$(mktemp -d)" && [ -n "${notice_dir}" ]; then
     notice_file="${notice_dir}/notice.json"
   else
-    echo "No verdict on the key's expiry, since the notice's temporary directory could not be made."
+    notice_unmade="the notice's temporary directory could not be made"
   fi
 fi
 
@@ -982,17 +983,21 @@ fi
 # is the notice's state word, which goes up as fjall-deploy:key-runway for
 # a tool that reads no annotation. Then it exits 0 with the warning the
 # notice owes, which goes up as a warning annotation keyed by job, or exits 20
-# for a notice that owes none. Anything else is no verdict, never a pass, and
-# records nothing. It runs through install_step, so it holds neither token nor
-# the step's AWS keys.
+# for a notice that owes none. Anything else is no verdict, never a pass, so it
+# goes up as the state unread with a warning of its own, and so does a notice
+# whose directory could not be made. A failed write records no state, which a
+# reader can't tell from a run whose CLI wrote no notice, a limit dated
+# 28 November 2026 and tracked in FJL-5156. It runs through install_step, so
+# it holds neither token nor the step's AWS keys.
 report_key_runway() (
-  [ -n "${notice_file}" ] || return 0
-  if [ ! -f "${notice_file}" ]; then
+  [ -n "${notice_file}${notice_unmade}" ] || return 0
+  if [ -n "${notice_file}" ] && [ ! -f "${notice_file}" ]; then
     echo "No verdict on the key's expiry, since the CLI wrote no notice, as one before 41.0.0 or a run that stops before the web app judges its key writes none."
     return 0
   fi
   notice_status=0
-  answer="$(install_step node "${plugin_dir}/ci-notice.mjs" --state "${notice_file}")" || notice_status=$?
+  answer=""
+  [ -z "${notice_file}" ] || answer="$(install_step node "${plugin_dir}/ci-notice.mjs" --state "${notice_file}")" || notice_status=$?
   state="${answer%%$'\n'*}"
   warning="${answer#"${state}"}"
   warning="${warning#$'\n'}"
@@ -1002,8 +1007,9 @@ report_key_runway() (
     *) state="" ;;
   esac
   if [ -z "${state}" ]; then
-    echo "No verdict on the key's expiry, since ci-notice.mjs read no notice (exit ${notice_status})."
-    return 0
+    echo "No verdict on the key's expiry, since ${notice_unmade:-ci-notice.mjs read no notice (exit ${notice_status})}."
+    state="unread"
+    warning="Could not read the notice on when the Fjall API key this job presents expires, so this run can't warn before it does. The step log says why."
   fi
   if command -v buildkite-agent > /dev/null 2>&1; then
     buildkite-agent meta-data set "fjall-deploy:key-runway" "${state}" || true
