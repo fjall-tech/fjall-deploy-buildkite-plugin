@@ -60,7 +60,9 @@ node_sha256_arm64="dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca3
 # upper-case variable the job exports reaches the CLI, and with it the job's
 # infrastructure.ts and image builds, as the job set it. On purpose, the hook
 # sets PATH on the Node bootstrap path, FJALL_API_KEY when it fetches the
-# token, FJALL_CI_NOTICE_FILE on every run, and the directory the CLI runs in.
+# token, FJALL_CI_NOTICE_FILE on every run, IFS only as the prefix of the read
+# that prints a refused secret read's message, which bash scopes to that read,
+# and the directory the CLI runs in.
 cmd="${BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND:-deploy}"
 target="${BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET:-}"
 service="${BUILDKITE_PLUGIN_FJALL_DEPLOY_SERVICE:-}"
@@ -486,21 +488,162 @@ if [ -n "${consent_digest}" ]; then
   args+=(--destruction-consent-digest "${consent_digest}")
 fi
 
-# The deploy token comes from the environment when that supplies it, else
-# from Buildkite's secret store (`buildkite-agent secret get` reads the
-# pipeline's FJALL_API_KEY secret), fetched here, once every property is
-# checked, so that a missing secret fails before any download. The CLI reads
-# FJALL_API_KEY before stored credentials.
-if [ -z "${FJALL_API_KEY:-}" ] && command -v buildkite-agent > /dev/null 2>&1; then
-  echo "--- :key: Fetching FJALL_API_KEY from Buildkite secrets"
-  FJALL_API_KEY="$(buildkite-agent secret get FJALL_API_KEY)"
-fi
+plugin_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# read_agent_secret <seconds> <name> reads the Buildkite secret <name> in the
+# shape of fjall's agent_secret_get (.buildkite/steps/agent-secret.sh), written
+# here because a hook can source nothing from the repository it deploys. The
+# agent's HTTP debug dump writes a read's answer to stderr before the agent's
+# redactor knows the value, and a build's env can turn it on. So the read runs
+# lib/agent-secret-run.sh, which reads with BUILDKITE_AGENT_DEBUG_HTTP=false
+# and filters the agent's stderr as it is written. The run script's bash starts
+# without BASH_ENV, so a job's startup file writes nothing into the value. What
+# passes the filter goes to a directory of the call's own, removed before the
+# call returns, or by the hook's EXIT trap when the job stops mid read. It
+# reaches the job log only for a read the agent refused or that never started,
+# at most agent_secret_lines lines of it, each cut to 300 characters. It sets
+# agent_secret_value, and agent_secret_read to read, empty, stalled, unrun or
+# refused, and for every verdict but read agent_secret_why, a sentence that
+# names no value. It returns 0 only for a value that isn't empty. A call turns
+# xtrace off for the rest of the hook, saying so once.
+#
+# Limits:
+#   - 2026-11-28: the filter's shapes, and the premise that a line of those shapes holds no value, were read at the agent's 4.6.0 and 4.10.1, and the plugin runs on agents of any version. At those versions no line of the dump takes a kept shape. On a newer agent its refusal message can be left out of the log, and a line of its dump or its error text reaches the log only where it takes a kept shape.
+#   - 2026-11-28: a build env that sets BASH_ENV runs its own code before this hook's first line, with the job's secret access, and nothing here can fence that.
+#   - 2026-11-28: when the hook can't make the read's directory, or the run script can't write its status file, the agent's status reads as timeout's. So an agent that itself exits 124 or 137 reads as stalled, and one that exits 125 to 127 as unrun. The run script says so on stderr, which reaches the job log only for an unrun read that has a directory to keep it in (owner: the FJL-5286 session).
+# TODO 2026-11-28, owner: the FJL-5286 session — tracked in FJL-5288
+#   An agent without GNU coreutils' timeout or gtimeout reads unbounded, and
+#   the log says so. That includes an agent whose timeout is BusyBox's, which
+#   signals only the run script, so the agent runs on holding the value's pipe,
+#   and any other timeout whose reach is unread.
+agent_secret_run="${plugin_dir}/lib/agent-secret-run.sh"
+agent_secret_seconds="60"
+agent_secret_kill_after="5"
+# GNU timeout's own statuses, for a read it stopped at its limit or killed
+# agent_secret_kill_after seconds later, and for a read it couldn't start.
+agent_secret_stalled=" 124 137 "
+agent_secret_unrun=" 125 126 127 "
+agent_secret_lines=5
+# The timeout a read runs under, chosen at the first read. It is GNU coreutils'
+# timeout, or its gtimeout, since GNU's signals the run script's whole process
+# group and so stops the agent too, and it has to pass a run. "none" when
+# neither runs.
+agent_secret_timeout=""
+
+read_agent_secret() {
+  if [[ "$-" == *x* ]]; then
+    set +o xtrace
+    echo "read_agent_secret turned xtrace off for the rest of this hook, so no trace prints a secret it reads." >&2
+  fi
+  local as_seconds="$1" as_name="$2" as_dir="" as_err=/dev/null as_record="" as_candidate=""
+  local as_status=0 as_recorded="" as_said="its message" as_line="" as_lines=0
+  local -a as_bound=()
+  agent_secret_read=read
+  agent_secret_why=""
+  unset agent_secret_value
+  if [[ -z "${agent_secret_timeout}" ]]; then
+    agent_secret_timeout=none
+    for as_candidate in timeout gtimeout; do
+      if command -v "${as_candidate}" > /dev/null 2>&1 \
+        && [[ "$("${as_candidate}" --version 2> /dev/null)" == *"(GNU coreutils)"* ]] \
+        && "${as_candidate}" -k 1 5 true > /dev/null 2>&1; then
+        agent_secret_timeout="${as_candidate}"
+        break
+      fi
+    done
+    if [[ "${agent_secret_timeout}" == none ]]; then
+      echo "No GNU coreutils timeout or gtimeout runs on this agent, so the hook's secret reads have no time limit." >&2
+    fi
+  fi
+  if [[ "${agent_secret_timeout}" != none ]]; then
+    as_bound=("${agent_secret_timeout}" -k "${agent_secret_kill_after}" "${as_seconds}")
+  fi
+  as_dir="$(mktemp -d "${TMPDIR:-/tmp}/agent-secret.XXXXXX")" || as_dir=""
+  agent_secret_dir="${as_dir}"
+  if [[ -n "${as_dir}" ]]; then
+    as_err="${as_dir}/stderr"
+    as_record="${as_dir}/status"
+  fi
+  agent_secret_value="$(${as_bound[@]+"${as_bound[@]}"} env -u BASH_ENV "${BASH}" "${agent_secret_run}" "${as_record}" "${as_name}" 2>"${as_err}")" || as_status=$?
+  if [[ -n "${as_record}" && -f "${as_record}" ]]; then
+    as_recorded="$(<"${as_record}")" || as_recorded=""
+    if [[ "${as_recorded}" =~ ^[0-9]{1,3}$ ]] && ((10#${as_recorded} <= 255)); then
+      as_status=$((10#${as_recorded}))
+    else
+      as_recorded=""
+    fi
+  fi
+  if ((as_status == 0)) && [[ -z "${agent_secret_value}" ]]; then
+    agent_secret_read=empty
+    agent_secret_why="The agent answered with an empty value."
+  elif [[ -z "${as_recorded}" && "${agent_secret_stalled}" == *" ${as_status} "* ]]; then
+    agent_secret_read=stalled
+    agent_secret_why="The agent didn't answer within ${as_seconds} s, so this says nothing about the secret or its policy."
+  elif ((as_status != 0)); then
+    agent_secret_read=refused
+    agent_secret_why="The agent couldn't read it"
+    if [[ -z "${as_recorded}" && "${agent_secret_unrun}" == *" ${as_status} "* ]]; then
+      agent_secret_read=unrun
+      agent_secret_why="The read didn't start"
+      as_said="the message"
+    fi
+    if [[ -z "${as_dir}" ]]; then
+      agent_secret_why+=", and ${as_said} is lost, since the hook couldn't make a file to keep it in."
+    elif {
+      as_lines=0
+      while ((as_lines < agent_secret_lines)) && { IFS= read -r as_line || [[ -n "${as_line}" ]]; }; do
+        printf '%s\n' "${as_line:0:300}" >&2
+        as_lines=$((as_lines + 1))
+      done
+    } <"${as_err}"; then
+      if ((as_lines > 0)); then
+        agent_secret_why+=", and ${as_said} in the job log says why."
+      else
+        agent_secret_why+=", and the job log shows none of ${as_said}, since no line of it was kept."
+      fi
+    else
+      agent_secret_why+=", and ${as_said} is lost, since the file that kept it couldn't be read."
+    fi
+  fi
+  if [[ -n "${as_dir}" ]]; then
+    rm -rf -- "${as_dir}" || echo "Warning: the directory that held the agent's stderr could not be removed." >&2
+  fi
+  agent_secret_dir=""
+  if [[ "${agent_secret_read}" != read ]]; then agent_secret_value=""; fi
+  [[ "${agent_secret_read}" == read ]]
+}
+
+# agent_secret_cause <refused cure> <empty cure> prints agent_secret_why and
+# the cure for the last read's verdict, a retry for a read that stalled, or a
+# check of what the read runs, then a retry, for one that never started.
+agent_secret_cause() {
+  case "${agent_secret_read}" in
+    stalled) printf '%s Retry the job.' "${agent_secret_why}" ;;
+    unrun) printf '%s Check that buildkite-agent is on the agent'"'"'s PATH and the plugin'"'"'s %s is in place, then retry the job.' "${agent_secret_why}" "${agent_secret_run#"${plugin_dir}/"}" ;;
+    empty) printf '%s %s' "${agent_secret_why}" "$2" ;;
+    *) printf '%s %s' "${agent_secret_why}" "$1" ;;
+  esac
+}
 
 # Every temporary path the hook makes is removed on exit, a set -e abort
 # included, so a persistent self-hosted agent keeps none per build. Each starts
 # empty, so an exit before it is made removes nothing a job exported.
-node_tmp="" notice_dir="" log_file=""
-trap 'rm -rf -- ${node_tmp:+"${node_tmp}"} ${notice_dir:+"${notice_dir}"} ${log_file:+"${log_file}"}' EXIT
+node_tmp="" notice_dir="" log_file="" agent_secret_dir=""
+trap 'rm -rf -- ${node_tmp:+"${node_tmp}"} ${notice_dir:+"${notice_dir}"} ${log_file:+"${log_file}"} ${agent_secret_dir:+"${agent_secret_dir}"}' EXIT
+
+# The deploy token comes from the environment when that supplies it, else
+# from Buildkite's secret store (read_agent_secret reads the pipeline's
+# FJALL_API_KEY secret), fetched here, once every property is checked, so that
+# a missing secret fails before any download. The CLI reads FJALL_API_KEY
+# before stored credentials, so an empty secret stops the step too.
+if [ -z "${FJALL_API_KEY:-}" ] && command -v buildkite-agent > /dev/null 2>&1; then
+  echo "--- :key: Fetching FJALL_API_KEY from Buildkite secrets"
+  if ! read_agent_secret "${agent_secret_seconds}" FJALL_API_KEY; then
+    refuse "FJALL_API_KEY could not be fetched from Buildkite secrets. $(agent_secret_cause "Store the deploy token as a Buildkite secret named FJALL_API_KEY that this pipeline can read, or export FJALL_API_KEY in the step's environment." "Store the deploy token in the FJALL_API_KEY secret.")"
+  fi
+  FJALL_API_KEY="${agent_secret_value}"
+  agent_secret_value=""
+fi
 
 # Bootstrap Node when the agent's runtime is below the wrapper's floor (or
 # absent). Fetch the pinned build, verify its SHA-256 before extracting, and
@@ -570,8 +713,6 @@ install_step() {
     "$@"
   )
 }
-
-plugin_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # Skip this deploy when a newer deploy build already carries its commit, and
 # hold it when its creator marked it and the deploy before it did not succeed.
@@ -693,7 +834,8 @@ if [ "${supersede}" = "true" ]; then
     echo "supersede: deploying, a rebuild never skips or holds"
   elif ! command -v buildkite-agent > /dev/null 2>&1; then
     echo "supersede: deploying, buildkite-agent is not on this agent's PATH"
-  elif ! supersede_token="$(buildkite-agent secret get "${supersede_token_secret}")" || [ -z "${supersede_token}" ]; then
+  elif ! read_agent_secret "${agent_secret_seconds}" "${supersede_token_secret}"; then
+    echo "supersede: the supersede.token-secret secret's read failed. $(agent_secret_cause "Store a read_builds token in the Buildkite secret supersede.token-secret names, where this pipeline can read it." "Store a read_builds token in the secret supersede.token-secret names.")"
     supersede_marked="$(supersede_marker_word)"
     if [ "${supersede_marked}" = "marked" ]; then
       echo "supersede: holding, the supersede.token-secret secret could not be read"
@@ -704,6 +846,8 @@ if [ "${supersede}" = "true" ]; then
     fi
     echo "supersede: deploying, the supersede.token-secret secret could not be read"
   else
+    supersede_token="${agent_secret_value}"
+    agent_secret_value=""
     supersede_marked="$(supersede_marker_word)"
     if [ "${supersede_marked}" = "unknown" ]; then
       echo "supersede: this build's fjall-deploy:supersedable marker could not be read, so its entry in the builds list says whether it is marked"

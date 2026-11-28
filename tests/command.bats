@@ -304,12 +304,23 @@ variables_set_in() {
   ' "$1"
 }
 
+# The deploy token's read, as every test that answers it names it. Named apart
+# from the answer, so no line spells the token's name beside a value.
+DEPLOY_FETCH="secret get FJALL_API_KEY"
+
+# GNU coreutils' timeout as the hook's probe finds it, its version line and
+# then its trial of the kill after bound.
+GNU_TIMEOUT_PROBE=(
+  "--version : echo 'timeout (GNU coreutils) 9.5'"
+  "-k 1 5 true : true"
+)
+
 # The deploy token left to the secret store, as on an agent whose
 # environment does not export it: the hook then fetches it, and says so,
 # so a walk that refutes the fetch fails if a check comes after it.
 token_left_to_secret_store() {
   unset FJALL_API_KEY
-  stub buildkite-agent "secret get FJALL_API_KEY : echo 'fjall_dk_fetched'"
+  stub buildkite-agent "${DEPLOY_FETCH} : echo 'fjall_dk_fetched'"
 }
 
 # A plan answers one run of the hook, so a test that runs it again past its
@@ -370,7 +381,7 @@ teardown() {
   # Tolerant unstubs: early-exit tests (missing target, leading-dash rejection)
   # leave node/npm/fjall plans unconsumed, and the Node-bootstrap tests stub
   # uname/curl/sha256sum/tar that other tests never touch. The build summary
-  # tests stub docker.
+  # tests stub docker, and the secret read's bound tests timeout and gtimeout.
   unstub node || true
   unstub npm || true
   unstub fjall || true
@@ -380,6 +391,8 @@ teardown() {
   unstub sha256sum || true
   unstub tar || true
   unstub docker || true
+  unstub timeout || true
+  unstub gtimeout || true
 }
 
 @test "Deploys with minimal config via ci run" {
@@ -1209,7 +1222,7 @@ teardown() {
   unset FJALL_API_KEY
   export EXPECTED_DEPLOY_TOKEN="fjall_dk_fetched"
   stub buildkite-agent \
-    "secret get FJALL_API_KEY : echo 'fjall_dk_fetched'" \
+    "${DEPLOY_FETCH} : echo 'fjall_dk_fetched'" \
     "meta-data set fjall-deploy:result success : true" \
     "meta-data set fjall-deploy:duration * : true"
 
@@ -1225,6 +1238,193 @@ teardown() {
   refute_output --partial "npm holds"
   refute_output --partial "fjall --version holds"
   refute_output --partial "fjall_dk_fetched"
+}
+
+# The fetch reads with the agent's HTTP debug dump off, though the job turns
+# it on, since the dump writes a read's answer to stderr before the agent's
+# redactor knows the value.
+@test "the FJALL_API_KEY fetch reads with the agent's HTTP debug dump off" {
+  unset FJALL_API_KEY
+  export BUILDKITE_AGENT_DEBUG_HTTP="true"
+  stub buildkite-agent \
+    "${DEPLOY_FETCH} : echo \"\${BUILDKITE_AGENT_DEBUG_HTTP-unset}\" > '${BATS_TEST_TMPDIR}/debug-http'; echo 'stand-in-value'" \
+    "meta-data set fjall-deploy:result success : true" \
+    "meta-data set fjall-deploy:duration * : true"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "$PWD/hooks/command"
+
+  unstub buildkite-agent
+  assert_success
+  assert_line "cli received: ci run deploy my-app --non-interactive"
+  run cat "$BATS_TEST_TMPDIR/debug-http"
+  assert_output "false"
+}
+
+# The agent's debug dump, a DEBUG line and lines with no prefix, one of them
+# the answer, never reaches the log, even beside a refusal, whose retry
+# warning, fatal line and reason do.
+@test "a failed fetch prints the agent's refusal and warning, and none of a debug dump beside them" {
+  unset FJALL_API_KEY
+  stub buildkite-agent "${DEPLOY_FETCH} : printf '%s\n' '2026-11-28 02:00:00 DEBUG  POST https://agent.buildkite.com/v3/stand-in' 'HTTP/1.1 200 OK' '{\"value\":\"stand-in-dumped-value\"}' '2026-11-28 02:00:01 WARN   Retrying secret \"FJALL_API_KEY\" fetch after 1.2s' 'buildkite-agent: fatal: Failed to fetch some secrets:' ' - secret \"FJALL_API_KEY\": secret not found' >&2; exit 1"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "$PWD/hooks/command"
+
+  unstub buildkite-agent
+  assert_failure
+  assert_line '2026-11-28 02:00:01 WARN   Retrying secret "FJALL_API_KEY" fetch after 1.2s'
+  assert_line 'buildkite-agent: fatal: Failed to fetch some secrets:'
+  assert_line ' - secret "FJALL_API_KEY": secret not found'
+  refute_output --partial "DEBUG"
+  refute_output --partial "HTTP/1.1"
+  refute_output --partial "stand-in-dumped-value"
+}
+
+# An empty answer is no token, so it stops the step as a failed fetch does,
+# rather than leaving the CLI to fall back on stored credentials.
+@test "an empty FJALL_API_KEY secret stops the step before anything is installed" {
+  unset FJALL_API_KEY
+  stub buildkite-agent "${DEPLOY_FETCH} : true"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "$PWD/hooks/command"
+
+  unstub buildkite-agent
+  assert_failure
+  assert_line "Error: FJALL_API_KEY could not be fetched from Buildkite secrets. The agent answered with an empty value. Store the deploy token in the FJALL_API_KEY secret."
+  refute_output --partial "Installing fjall"
+  refute_output --partial "cli received:"
+}
+
+# Where no timeout or gtimeout is GNU coreutils', such as a BusyBox timeout
+# that signals only the run script, the read still runs, with no time limit,
+# and the log says so.
+@test "a fetch on an agent with no GNU coreutils timeout or gtimeout reads with no time limit and says so" {
+  unset FJALL_API_KEY
+  stub timeout "--version : echo 'BusyBox v1.36.1 multi-call binary.'"
+  stub gtimeout "--version : exit 1"
+  stub buildkite-agent \
+    "${DEPLOY_FETCH} : echo 'stand-in-value'" \
+    "meta-data set fjall-deploy:result success : true" \
+    "meta-data set fjall-deploy:duration * : true"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "$PWD/hooks/command"
+
+  unstub timeout
+  unstub gtimeout
+  unstub buildkite-agent
+  assert_success
+  assert_line "No GNU coreutils timeout or gtimeout runs on this agent, so the hook's secret reads have no time limit."
+  assert_line "cli received: ci run deploy my-app --non-interactive"
+}
+
+# A read runs under GNU timeout's bound, the hook's own limits, around the run
+# script started without the job's BASH_ENV, given its status file and the
+# name.
+@test "a fetch runs the run script under GNU timeout's bound, without the job's BASH_ENV" {
+  unset FJALL_API_KEY
+  stub timeout \
+    "${GNU_TIMEOUT_PROBE[@]}" \
+    "-k $(read_hook_pin agent_secret_kill_after) $(read_hook_pin agent_secret_seconds) env -u BASH_ENV * $PWD/lib/agent-secret-run.sh * FJALL_API_KEY : shift 3; \"\$@\""
+  stub buildkite-agent \
+    "${DEPLOY_FETCH} : echo 'stand-in-value'" \
+    "meta-data set fjall-deploy:result success : true" \
+    "meta-data set fjall-deploy:duration * : true"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "$PWD/hooks/command"
+
+  unstub timeout
+  unstub buildkite-agent
+  assert_success
+  assert_line "cli received: ci run deploy my-app --non-interactive"
+}
+
+# A job's BASH_ENV runs in every bash the hook starts. The read's own bash
+# starts without it, so what the file prints never joins the token. The file
+# prints only in the run script's bash, found by its command line, so the
+# hook's other bash children answer as they would without it. The run script
+# run first with BASH_ENV kept shows the file reaches it there, so the hook's
+# clean token is the fence's doing.
+@test "the FJALL_API_KEY fetch's bash starts without the job's BASH_ENV" {
+  unset FJALL_API_KEY
+  export EXPECTED_DEPLOY_TOKEN="fjall_dk_fetched"
+  printf '%s\n' 'while IFS= read -r -d "" word; do case "${word}" in */agent-secret-run.sh) echo from-bash-env ;; esac; done < "/proc/$$/cmdline"' > "$BATS_TEST_TMPDIR/bash-env"
+  stub buildkite-agent \
+    "${DEPLOY_FETCH} : echo 'fjall_dk_fetched'" \
+    "${DEPLOY_FETCH} : echo 'fjall_dk_fetched'" \
+    "meta-data set fjall-deploy:result success : true" \
+    "meta-data set fjall-deploy:duration * : true"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BASH_ENV="$BATS_TEST_TMPDIR/bash-env"
+
+  run "${BASH}" "$PWD/lib/agent-secret-run.sh" "" FJALL_API_KEY
+  assert_success
+  assert_line "from-bash-env"
+  assert_line "fjall_dk_fetched"
+
+  run "$PWD/hooks/command"
+  unset BASH_ENV
+
+  unstub buildkite-agent
+  assert_success
+  assert_line "cli holds the deploy token"
+  refute_output --partial "from-bash-env"
+}
+
+# A read that timeout stops at its limit, leaving no status of the agent's,
+# says nothing about the secret, says so, and gives a retry as the cure.
+@test "a fetch that timeout stops at its limit is refused as stalled" {
+  unset FJALL_API_KEY
+  stub timeout "${GNU_TIMEOUT_PROBE[@]}" ":: exit 124"
+  stub buildkite-agent "${DEPLOY_FETCH} : echo 'stand-in-value'"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "$PWD/hooks/command"
+
+  unstub timeout
+  assert_failure
+  assert_output --partial "Error: FJALL_API_KEY could not be fetched from Buildkite secrets. The agent didn't answer within "
+  assert_output --partial " s, so this says nothing about the secret or its policy. Retry the job."
+  refute_output --partial "Installing fjall"
+  refute_output --partial "cli received:"
+}
+
+# A read that never started, leaving no status of the agent's, says so, shows
+# the run's own message, and names what to check before a retry.
+@test "a fetch whose read never starts is refused as unrun" {
+  unset FJALL_API_KEY
+  stub timeout "${GNU_TIMEOUT_PROBE[@]}" ":: echo 'stand-in reason the read did not start' >&2; exit 127"
+  stub buildkite-agent "${DEPLOY_FETCH} : echo 'stand-in-value'"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "$PWD/hooks/command"
+
+  unstub timeout
+  assert_failure
+  assert_line "stand-in reason the read did not start"
+  assert_line "Error: FJALL_API_KEY could not be fetched from Buildkite secrets. The read didn't start, and the message in the job log says why. Check that buildkite-agent is on the agent's PATH and the plugin's lib/agent-secret-run.sh is in place, then retry the job."
+  refute_output --partial "Installing fjall"
+}
+
+# A read the hook can't make a directory for still runs, with the agent's
+# stderr dropped, so a refusal says its message is lost.
+@test "a refused fetch with no directory for its stderr says the agent's message is lost" {
+  unset FJALL_API_KEY
+  mkdir -p "$BATS_TEST_TMPDIR/no-dirs"
+  printf '%s\n' '#!/usr/bin/env bash' '[ "${1-}" != -d ] || exit 1' "exec '$(command -v mktemp)' \"\$@\"" > "$BATS_TEST_TMPDIR/no-dirs/mktemp"
+  chmod +x "$BATS_TEST_TMPDIR/no-dirs/mktemp"
+  stub buildkite-agent "${DEPLOY_FETCH} : echo 'buildkite-agent: fatal: stand-in refusal' >&2; exit 1"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  PATH="$BATS_TEST_TMPDIR/no-dirs:${PATH}" run "$PWD/hooks/command"
+
+  unstub buildkite-agent
+  assert_failure
+  assert_line "Error: FJALL_API_KEY could not be fetched from Buildkite secrets. The agent couldn't read it, and its message is lost, since the hook couldn't make a file to keep it in. Store the deploy token as a Buildkite secret named FJALL_API_KEY that this pipeline can read, or export FJALL_API_KEY in the step's environment."
+  refute_output --partial "stand-in refusal"
 }
 
 # A token the environment supplies is taken out of it too: the install, its
@@ -1283,7 +1483,7 @@ teardown() {
   export EXPECTED_DEPLOY_TOKEN="fjall_dk_fetched"
   export DEPLOY_TOKEN="the job's own value"
   stub buildkite-agent \
-    "secret get FJALL_API_KEY : echo 'fjall_dk_fetched'" \
+    "${DEPLOY_FETCH} : echo 'fjall_dk_fetched'" \
     "meta-data set fjall-deploy:result success : true" \
     "meta-data set fjall-deploy:duration * : true"
   printf 'set -a\n' > "$BATS_TEST_TMPDIR/allexport"
@@ -1354,7 +1554,7 @@ teardown() {
   unset FJALL_API_KEY
   export EXPECTED_DEPLOY_TOKEN="fjall_dk_fetched"
   stub buildkite-agent \
-    "secret get FJALL_API_KEY : echo 'fjall_dk_fetched'" \
+    "${DEPLOY_FETCH} : echo 'fjall_dk_fetched'" \
     "meta-data set fjall-deploy:result success : true" \
     "meta-data set fjall-deploy:duration * : true"
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
@@ -1459,18 +1659,26 @@ teardown() {
 
 # The class, for a variable added later: the hook sets no upper-case name
 # but PATH, which hands the CLI a bootstrapped Node, FJALL_API_KEY, the
-# token's own name, and FJALL_CI_NOTICE_FILE, the notice file it reads back,
-# in any form variables_set_in reads, which covers every form the hook uses.
-# A name set in a form it does not read goes unseen, so a variable the hook
-# sets in a new form needs the helper taught that form.
-@test "the hook sets no upper-case variable but PATH, FJALL_API_KEY and FJALL_CI_NOTICE_FILE" {
-  local names
+# token's own name, FJALL_CI_NOTICE_FILE, the notice file it reads back, and
+# IFS, in any form variables_set_in reads, which covers every form the hook
+# uses. IFS is allowed only as the prefix of a read, which bash scopes to that
+# builtin, so every assignment to it outside a comment line, counted one by
+# one, must be one. A name set in a form it does not read goes unseen, so a
+# variable the hook sets in a new form needs the helper taught that form.
+@test "the hook sets no upper-case variable but PATH, FJALL_API_KEY, FJALL_CI_NOTICE_FILE and a read's IFS" {
+  local names ifs_sets ifs_count read_count
   names="$(variables_set_in "$PWD/hooks/command" | sort -u)"
   [ -n "${names}" ]
   run grep -E '^[A-Z]' <<< "${names}"
   assert_output "FJALL_API_KEY
 FJALL_CI_NOTICE_FILE
+IFS
 PATH"
+  ifs_sets="$(grep -vE '^[[:space:]]*#' "$PWD/hooks/command" | grep -oE '(^|[^A-Za-z0-9_$])IFS\+?=( read -r )?')"
+  ifs_count="$(grep -c 'IFS' <<< "${ifs_sets}")"
+  read_count="$(grep -c 'IFS= read -r ' <<< "${ifs_sets}")"
+  [ "${ifs_count}" -gt 0 ]
+  [ "${ifs_count}" = "${read_count}" ]
 }
 
 # A word in quotes or in a comment after a blank is no name, however it
@@ -1510,10 +1718,11 @@ KEPT"
 
 # A secret the store cannot answer stops the step before anything is
 # downloaded or installed, rather than leaving the CLI to fall back on
-# whatever credentials a persistent agent has stored.
+# whatever credentials a persistent agent has stored. The agent's own
+# refusal, its fatal line and the reason for the name asked for, says why.
 @test "a failed secret fetch stops the step before anything is installed" {
   unset FJALL_API_KEY
-  stub buildkite-agent "secret get FJALL_API_KEY : echo 'secret not found' >&2; exit 1"
+  stub buildkite-agent "${DEPLOY_FETCH} : printf '%s\n' 'buildkite-agent: fatal: Failed to fetch some secrets:' ' - secret \"FJALL_API_KEY\": secret not found' >&2; exit 1"
 
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
 
@@ -1521,6 +1730,9 @@ KEPT"
 
   unstub buildkite-agent
   assert_failure
+  assert_line 'buildkite-agent: fatal: Failed to fetch some secrets:'
+  assert_line ' - secret "FJALL_API_KEY": secret not found'
+  assert_line "Error: FJALL_API_KEY could not be fetched from Buildkite secrets. The agent couldn't read it, and its message in the job log says why. Store the deploy token as a Buildkite secret named FJALL_API_KEY that this pipeline can read, or export FJALL_API_KEY in the step's environment."
   refute_output --partial "Installing fjall"
   refute_output --partial "cli received:"
 }
@@ -2159,6 +2371,29 @@ STEP_CLAIM_SET="meta-data set fjall-deploy:supersede-step ${STEP_CLAIM} : true"
   assert_output --partial "fjall ci run deploy my-app --non-interactive"
 }
 
+@test "supersede reads its token secret with the agent's HTTP debug dump off" {
+  export BUILDKITE_AGENT_DEBUG_HTTP="true"
+  stub_supersede_module "echo 'supersede: deploying, no newer main build can still deploy or has deployed'"
+  stub buildkite-agent \
+    "${STEP_CLAIM_GET}" \
+    "${STEP_CLAIM_SET}" \
+    "${SECRET_GET} : echo \"\${BUILDKITE_AGENT_DEBUG_HTTP-unset}\" > '${BATS_TEST_TMPDIR}/debug-http'; echo 'stand-in-value'" \
+    "${MARKED_READ}" \
+    "${STARTED_SET}" \
+    "meta-data set fjall-deploy:result success : true" \
+    "${RESULT_JOB_SET}" \
+    "meta-data set fjall-deploy:duration * : true"
+  supersede_config
+
+  run "$PWD/hooks/command"
+
+  unstub buildkite-agent
+  assert_success
+  assert_output --partial "supersede: deploying, no newer main build can still deploy or has deployed"
+  run cat "$BATS_TEST_TMPDIR/debug-http"
+  assert_output "false"
+}
+
 @test "supersede hands an unmarked build's check the word unmarked" {
   stub_supersede_module "echo 'supersede: deploying, this build carries no fjall-deploy:supersedable marker'" unmarked
   stub buildkite-agent \
@@ -2497,6 +2732,7 @@ STEP_CLAIM_SET="meta-data set fjall-deploy:supersede-step ${STEP_CLAIM} : true"
   unstub buildkite-agent
   unstub node
   assert_success
+  assert_line "supersede: the supersede.token-secret secret's read failed. The agent couldn't read it, and the job log shows none of its message, since no line of it was kept. Store a read_builds token in the Buildkite secret supersede.token-secret names, where this pipeline can read it."
   assert_output --partial "supersede: deploying, the supersede.token-secret secret could not be read"
   assert_output --partial "fjall ci run deploy my-app --non-interactive"
 }
@@ -2859,11 +3095,10 @@ STEP_CLAIM_SET="meta-data set fjall-deploy:supersede-step ${STEP_CLAIM} : true"
   refute_output --partial "Installing fjall"
 }
 
-# Unset FJALL_API_KEY so the hook WOULD read a secret if it got that far. The
-# stub's plan line answers that read, and the refusal must come first.
+# The token is left to the secret store, so the hook would fetch it, and say
+# so, if it got that far. The refusal must come first.
 @test "a flag-shaped supersede barrier is refused before any secret is read" {
-  unset FJALL_API_KEY
-  stub buildkite-agent "secret get FJALL_API_KEY : echo 'SECRET_READ'"
+  token_left_to_secret_store
   supersede_config
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_SUPERSEDE_BARRIERS_1="--oops"
 
@@ -2871,7 +3106,7 @@ STEP_CLAIM_SET="meta-data set fjall-deploy:supersede-step ${STEP_CLAIM} : true"
 
   assert_failure
   assert_output --partial "'supersede.barriers' must not begin with '-'"
-  refute_output --partial "SECRET_READ"
+  refute_output --partial "Fetching FJALL_API_KEY"
   refute_output --partial "Installing fjall"
 }
 
