@@ -475,6 +475,37 @@ teardown() {
   assert_line "cli received: org deploy --non-interactive --no-cascade"
 }
 
+@test "a tier deploy passes each remediate consent, in order, and the consent digest" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="platform"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_VERBOSE="true"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE_0="Vault=recreate"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE_1="Bucket=retain"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_DESTRUCTION_CONSENT_DIGEST="abc123"
+
+  run "$PWD/hooks/command"
+
+  assert_success
+  assert_line "cli received: platform deploy --non-interactive --verbose --remediate Vault=recreate --remediate Bucket=retain --destruction-consent-digest abc123"
+}
+
+@test "a tier destroy refuses remediate and destruction-consent-digest, since its leaf takes neither" {
+  local property env_name arrays
+  arrays="$(properties_of_type array)"
+  for property in remediate destruction-consent-digest; do
+    env_name="$(property_env "${property}")"
+    if grep -qxF -- "${property}" <<< "${arrays}"; then env_name="${env_name}_0"; fi
+    export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="account"
+    export BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND="destroy"
+    export "${env_name}=item"
+    run "$PWD/hooks/command"
+    unset "${env_name}"
+
+    assert_failure
+    assert_output --partial "not valid with tier target 'account': ${property}. Tier deploys accept only force, verbose, remediate, destruction-consent-digest and no-cascade (organisation only), and tier destroys only force, verbose and no-cascade."
+    refute_output --partial "Installing fjall"
+  done
+}
+
 @test "platform target routes to the noun-verb platform deploy" {
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="platform"
 
@@ -529,6 +560,8 @@ teardown() {
     for property in ${properties}; do
       case "${property}" in
         command | target | force | verbose | no-cascade | cli-version | working-directory | build-record) continue ;;
+        # A tier deploy takes the consent pair, and a tier destroy's own test refuses it.
+        remediate | destruction-consent-digest) continue ;;
       esac
       env_name="$(property_env "${property}")"
       case "${type}" in
@@ -620,6 +653,18 @@ teardown() {
 
   assert_success
   assert_line "cli received: ci run deploy my-app --non-interactive --build-arg A=1 --build-arg B=2 --build-secret id=x,ssm=/p"
+}
+
+@test "Deploys with each remediate consent, in order, and the consent digest" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE_0="Queue=recreate"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE_1="Db=retain"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_DESTRUCTION_CONSENT_DIGEST="abc123"
+
+  run "$PWD/hooks/command"
+
+  assert_success
+  assert_line "cli received: ci run deploy my-app --non-interactive --remediate Queue=recreate --remediate Db=retain --destruction-consent-digest abc123"
 }
 
 @test "Deploys with specific service via --service" {
@@ -939,6 +984,91 @@ teardown() {
   assert_failure 2
   assert_output --partial "annotation: Fjall stopped **my-app** before it completed"
   refute_output --partial "Re-run with the"
+}
+
+# The CLI withholds a deploy until its destructive changes are consented, and
+# withholds a rerun whose digest no longer matches its ticket, so a rerun
+# with consents can exit 4 too. Either names the consenting properties.
+# TODO 2026-11-28, owner: CI plugins — tracked in FJL-5188
+@test "exit 4 on a consented rerun propagates, records failure and names the properties that consent" {
+  fjall --version >/dev/null
+  fjall drain-remaining-plan-line >/dev/null
+  unstub fjall
+  stub fjall \
+    "--version : echo 'fjall/0.88.3'" \
+    "ci run deploy my-app --non-interactive --remediate Queue=recreate --destruction-consent-digest stale : exit 4"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result failure : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "annotate --style warning * : echo \"annotation: \$4\""
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE_0="Queue=recreate"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_DESTRUCTION_CONSENT_DIGEST="stale"
+
+  run "$PWD/hooks/command"
+
+  unstub buildkite-agent
+  assert_failure 4
+  assert_output --partial "annotation: Fjall stopped the deploy of **my-app** at its destruction consent. The step log says why, and what applied before the stop, if anything did. If it prints a rerun hint, deploy again with \`remediate\` listing each \`<name>=<verb>\` the hint names and \`destruction-consent-digest\` set to the ticket's \`ticket digest:\` value. If it asks for a config change, make it in your own repository and commit it, since this job's checkout is discarded."
+}
+
+@test "exit 4 on a tier deploy names the tier in the consent annotation" {
+  fjall --version >/dev/null
+  fjall drain-remaining-plan-line >/dev/null
+  unstub fjall
+  stub fjall \
+    "--version : echo 'fjall/0.88.3'" \
+    "platform deploy --non-interactive --remediate Vault=recreate --destruction-consent-digest stale : exit 4"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result failure : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "annotate --style warning * : echo \"annotation: \$4\""
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="platform"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE_0="Vault=recreate"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_DESTRUCTION_CONSENT_DIGEST="stale"
+
+  run "$PWD/hooks/command"
+
+  unstub buildkite-agent
+  assert_failure 4
+  assert_output --partial "annotation: Fjall stopped the deploy of **platform** at its destruction consent."
+}
+
+@test "exit 4 from a destroy posts no consent annotation, since only a deploy withholds" {
+  fjall --version >/dev/null
+  fjall drain-remaining-plan-line >/dev/null
+  unstub fjall
+  stub fjall \
+    "--version : echo 'fjall/0.88.3'" \
+    "ci run destroy my-app --non-interactive : exit 4"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result failure : true" \
+    "meta-data set fjall-deploy:duration * : true"
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND="destroy"
+
+  run "$PWD/hooks/command"
+
+  unstub buildkite-agent
+  assert_failure 4
+  refute_output --partial "annotation:"
+}
+
+@test "remediate without destruction-consent-digest is refused before install, on an app or a tier deploy" {
+  local target
+  for target in my-app platform; do
+    export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="${target}"
+    export BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE_0="Queue=recreate"
+    run "$PWD/hooks/command"
+
+    assert_failure
+    assert_output --partial "'remediate' needs 'destruction-consent-digest' beside it, set to the stopped deploy's ticket digest: value."
+    refute_output --partial "Queue=recreate"
+    refute_output --partial "Installing fjall"
+  done
 }
 
 @test "a transient buildkite-agent failure does not overwrite a successful deploy" {
@@ -1629,8 +1759,9 @@ KEPT"
 # value like any other: an optional item written `- "${EXTRA:--}"` is
 # refused, not dropped or handed to the CLI as `--build-arg -`.
 @test "a - item inside a list property is refused as flag-shaped" {
-  local property env_name
-  for property in build-args build-secrets; do
+  local properties property env_name
+  properties="$(properties_of_type array)"
+  for property in ${properties}; do
     env_name="$(property_env "${property}")"
     export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
     export "${env_name}_0=A=1" "${env_name}_1=-"
@@ -1797,8 +1928,9 @@ KEPT"
 # An empty one (`build-args: "${EXTRA_ARGS}"`, the variable unset) is
 # refused as empty, and says nothing of a value withheld, as there is none.
 @test "a single value where a list property belongs is refused" {
-  local property env_name
-  for property in build-args build-secrets; do
+  local properties property env_name
+  properties="$(properties_of_type array)"
+  for property in ${properties}; do
     env_name="$(property_env "${property}")"
     export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
 

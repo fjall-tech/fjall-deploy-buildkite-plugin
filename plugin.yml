@@ -62,6 +62,14 @@ configuration:
       type: array
       items:
         type: string
+    remediate:
+      type: array
+      items:
+        type: string
+      description: "Deploy only. A consent to each destructive change a withheld deploy names, as <name>=<verb>, copied from the --remediate flags of its rerun hint"
+    destruction-consent-digest:
+      type: string
+      description: "Deploy only, and required with remediate. The ticket digest: value the withheld deploy printed, so the consents apply only while its destructive changes are unchanged"
     cli-version:
       type: string
       default: "40"

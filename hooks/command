@@ -76,6 +76,7 @@ plan="${BUILDKITE_PLUGIN_FJALL_DEPLOY_PLAN-false}"
 require_approval="${BUILDKITE_PLUGIN_FJALL_DEPLOY_REQUIRE_APPROVAL-false}"
 auto_approve="${BUILDKITE_PLUGIN_FJALL_DEPLOY_AUTO_APPROVE-false}"
 approval_token="${BUILDKITE_PLUGIN_FJALL_DEPLOY_APPROVAL_TOKEN:-}"
+consent_digest="${BUILDKITE_PLUGIN_FJALL_DEPLOY_DESTRUCTION_CONSENT_DIGEST:-}"
 cli_version="${BUILDKITE_PLUGIN_FJALL_DEPLOY_CLI_VERSION:-${fjall_cli_default_major}}"
 working_dir="${BUILDKITE_PLUGIN_FJALL_DEPLOY_WORKING_DIRECTORY:-.}"
 force="${BUILDKITE_PLUGIN_FJALL_DEPLOY_FORCE-false}"
@@ -140,6 +141,7 @@ require_value deploy-target
 require_value region
 require_value image-tag
 require_value approval-token
+require_value destruction-consent-digest
 require_value cli-version
 require_value working-directory
 
@@ -149,7 +151,7 @@ require_value working-directory
 # as left out. None of these properties takes a value beginning with `-`.
 # A list property's single `-` is read by the list check. Keep in lockstep
 # with the GitHub Action's action.yml.
-for name in service environment deploy_target region image_tag approval_token; do
+for name in service environment deploy_target region image_tag approval_token consent_digest; do
   if [ "${!name}" = "-" ]; then
     printf -v "${name}" '%s' ""
   fi
@@ -185,6 +187,7 @@ reject_leading_dash deploy-target "${deploy_target}"
 reject_leading_dash region "${region}"
 reject_leading_dash image-tag "${image_tag}"
 reject_leading_dash approval-token "${approval_token}"
+reject_leading_dash destruction-consent-digest "${consent_digest}"
 
 # A list property arrives as indexed variables (_0, _1, ...), each item
 # guarded like the scalars. A single value arrives under the bare name, a map
@@ -219,6 +222,18 @@ check_list_property() {
 check_list_property build-args BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS ${!BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS_@}
 # shellcheck disable=SC2086 # variable names, which cannot split or glob
 check_list_property build-secrets BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_SECRETS ${!BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_SECRETS_@}
+# shellcheck disable=SC2086 # variable names, which cannot split or glob
+check_list_property remediate BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE ${!BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE_@}
+
+# Each item of a list property checked above goes to the CLI after its flag,
+# in order.
+append_list_flags() {
+  local flag="$1" prefix="$2" i=0 var
+  while var="${prefix}_${i}" && [ -n "${!var:-}" ]; do
+    args+=("${flag}" "${!var}")
+    i=$((i + 1))
+  done
+}
 
 if [ -z "${target}" ]; then
   echo "^^^ +++"
@@ -335,8 +350,9 @@ if [ "${build_record}" = "true" ] && [ "${cmd}" != "destroy" ] && [ -z "${tier_n
 fi
 
 if [ -n "${tier_noun}" ]; then
-  # Tier path. The tier leaves honour only --force, --verbose and
-  # (organisation) --no-cascade — every app/deploy-only/approval-gate input is
+  # Tier path. The tier leaves honour only --force, --verbose,
+  # (organisation) --no-cascade and, on deploy, the consent pair below the
+  # branch — every app/deploy-only/approval-gate input is
   # rejected here rather than silently dropped, so a `plan: true` can never
   # become an unpreviewed tier mutation.
   if [ "${cmd}" != "deploy" ] && [ "${cmd}" != "destroy" ]; then
@@ -359,10 +375,12 @@ if [ -n "${tier_noun}" ]; then
   if [ -n "${approval_token}" ]; then incompatible+=("approval-token"); fi
   if [ -n "${BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS_0:-}" ]; then incompatible+=("build-args"); fi
   if [ -n "${BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_SECRETS_0:-}" ]; then incompatible+=("build-secrets"); fi
+  if [ "${cmd}" = "destroy" ] && [ -n "${BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE_0:-}" ]; then incompatible+=("remediate"); fi
+  if [ "${cmd}" = "destroy" ] && [ -n "${consent_digest}" ]; then incompatible+=("destruction-consent-digest"); fi
   if [ "${supersede}" = "true" ]; then incompatible+=("supersede"); fi
   if [ "${#incompatible[@]}" -gt 0 ]; then
     echo "^^^ +++"
-    echo "Error: these properties are not valid with tier target '${target}': ${incompatible[*]}. Tier ${cmd}s accept only force, verbose, and no-cascade (organisation only)."
+    echo "Error: these properties are not valid with tier target '${target}': ${incompatible[*]}. Tier deploys accept only force, verbose, remediate, destruction-consent-digest and no-cascade (organisation only), and tier destroys only force, verbose and no-cascade."
     exit 1
   fi
 
@@ -442,28 +460,8 @@ else
     args+=(--approval-token "${approval_token}")
   fi
 
-  # Buildkite array properties arrive as indexed env vars (_0, _1, ...)
-  i=0
-  while true; do
-    var="BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS_${i}"
-    value="${!var:-}"
-    if [ -z "${value}" ]; then
-      break
-    fi
-    args+=(--build-arg "${value}")
-    i=$((i + 1))
-  done
-
-  i=0
-  while true; do
-    var="BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_SECRETS_${i}"
-    value="${!var:-}"
-    if [ -z "${value}" ]; then
-      break
-    fi
-    args+=(--build-secret "${value}")
-    i=$((i + 1))
-  done
+  append_list_flags --build-arg BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS
+  append_list_flags --build-secret BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_SECRETS
 
   if [ "${force}" = "true" ]; then
     args+=(--force)
@@ -472,6 +470,20 @@ else
   if [ "${verbose}" = "true" ]; then
     args+=(--verbose)
   fi
+fi
+
+# A stopped deploy's consents and the digest binding them to its ticket, on an
+# app or a tier target. The CLI judges both. `ci run` refuses them off deploy,
+# and the tier path above refuses them on a destroy, whose leaf takes neither.
+# A consent counts only beside the digest that binds it to its ticket, so a
+# remediate list left in the pipeline can't consent to a later change.
+if [ -n "${BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE_0:-}" ] && [ -z "${consent_digest}" ]; then
+  refuse "'remediate' needs 'destruction-consent-digest' beside it, set to the stopped deploy's ticket digest: value."
+fi
+append_list_flags --remediate BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE
+
+if [ -n "${consent_digest}" ]; then
+  args+=(--destruction-consent-digest "${consent_digest}")
 fi
 
 # The deploy token comes from the environment when that supplies it, else
@@ -976,6 +988,15 @@ if command -v buildkite-agent > /dev/null 2>&1; then
   elif [ "${result}" = "plan-pending" ]; then
     buildkite-agent annotate --style warning \
       "Fjall stopped **${target}** before it completed: the approval gate refused the plan, or the run was cancelled. A cancelled run can stop after applying part of its change; the step log says which." || true
+  # Exit 4 = the CLI stopped a deploy at its destruction consent, which only a
+  # deploy emits. The 4 is DESTRUCTION_WITHHELD_EXIT_CODE, and ciPluginParity
+  # check 8 reads this arm, so keep both property names on its message line.
+  # TODO 2026-11-28, owner: CI plugins — tracked in FJL-5188
+  # A limit, dated 28 November 2026: Node's own exit 4, a failed bootstrap,
+  # annotates too.
+  elif [ "${cmd}" = "deploy" ] && [ "${exit_code}" -eq 4 ]; then
+    buildkite-agent annotate --style warning \
+      "Fjall stopped the deploy of **${target}** at its destruction consent. The step log says why, and what applied before the stop, if anything did. If it prints a rerun hint, deploy again with \`remediate\` listing each \`<name>=<verb>\` the hint names and \`destruction-consent-digest\` set to the ticket's \`ticket digest:\` value. If it asks for a config change, make it in your own repository and commit it, since this job's checkout is discarded." || true
   fi
 fi
 
