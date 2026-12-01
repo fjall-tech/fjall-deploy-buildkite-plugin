@@ -18,6 +18,26 @@ read_hook_pin() {
   printf '%s' "$value"
 }
 
+# A copy of the hook with fjall_plugin_major stamped to $1, beside links to
+# the plugin's other files so its plugin_dir resolves as the real hook's does.
+# Prints the copy's path. A hook without exactly one stamp line is a failure,
+# never a copy left at the real hook's major.
+hook_stamped_at_plugin_major() {
+  local dir="$BATS_TEST_TMPDIR/plugin-v$1" entry stamps
+  stamps="$(grep -c '^fjall_plugin_major="[0-9]*"$' "$PWD/hooks/command" || true)"
+  [ "${stamps}" = "1" ] || {
+    echo "hooks/command carries ${stamps} fjall_plugin_major stamps, not one" >&2
+    return 1
+  }
+  mkdir -p "${dir}/hooks"
+  for entry in "$PWD"/*; do
+    [ "${entry##*/}" = "hooks" ] || ln -s "${entry}" "${dir}/${entry##*/}"
+  done
+  sed "s/^fjall_plugin_major=\"[0-9]*\"\$/fjall_plugin_major=\"$1\"/" "$PWD/hooks/command" > "${dir}/hooks/command"
+  chmod +x "${dir}/hooks/command"
+  printf '%s' "${dir}/hooks/command"
+}
+
 # The properties plugin.yml declares with one type, one name per line. The
 # table tests walk these lists rather than a list of their own, so a property
 # added to the manifest joins every test that covers its type. An empty list
@@ -1001,9 +1021,10 @@ teardown() {
 
 # The CLI withholds a deploy until its destructive changes are consented, and
 # withholds a rerun whose digest no longer matches its ticket, so a rerun
-# with consents can exit 4 too. Either names the consenting properties.
-# TODO 2026-11-28, owner: CI plugins — tracked in FJL-5188
-@test "exit 4 on a consented rerun propagates, records failure and names the properties that consent" {
+# with consents can exit 4 too. Either names the consenting properties. The
+# word it records depends on the stamped plugin major, which the pair below
+# pins.
+@test "exit 4 on a consented rerun propagates and names the properties that consent" {
   fjall --version >/dev/null
   fjall drain-remaining-plan-line >/dev/null
   unstub fjall
@@ -1011,7 +1032,7 @@ teardown() {
     "--version : echo 'fjall/0.88.3'" \
     "ci run deploy my-app --non-interactive --remediate Queue=recreate --destruction-consent-digest stale : exit 4"
   stub buildkite-agent \
-    "meta-data set fjall-deploy:result failure : true" \
+    "meta-data set fjall-deploy:result * : true" \
     "meta-data set fjall-deploy:duration * : true" \
     "annotate --style warning * : echo \"annotation: \$4\""
 
@@ -1034,7 +1055,7 @@ teardown() {
     "--version : echo 'fjall/0.88.3'" \
     "platform deploy --non-interactive --remediate Vault=recreate --destruction-consent-digest stale : exit 4"
   stub buildkite-agent \
-    "meta-data set fjall-deploy:result failure : true" \
+    "meta-data set fjall-deploy:result * : true" \
     "meta-data set fjall-deploy:duration * : true" \
     "annotate --style warning * : echo \"annotation: \$4\""
 
@@ -1049,7 +1070,60 @@ teardown() {
   assert_output --partial "annotation: Fjall stopped the deploy of **platform** at its destruction consent."
 }
 
-@test "exit 4 from a destroy posts no consent annotation, since only a deploy withholds" {
+# One deploy that exits 4, on the hook stamped below plugin major 32 and at
+# it. The 2 cases assert different words for the same exit, so an arm that
+# ignores the stamped major fails one of them.
+@test "exit 4 from a deploy records failure on a hook stamped below plugin major 32" {
+  local hook
+  hook="$(hook_stamped_at_plugin_major 31)"
+  fjall --version >/dev/null
+  fjall drain-remaining-plan-line >/dev/null
+  unstub fjall
+  stub fjall \
+    "--version : echo 'fjall/0.88.3'" \
+    "ci run deploy my-app --non-interactive : exit 4"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result failure : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "annotate --style warning * : echo \"annotation: \$4\""
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "${hook}"
+
+  unstub buildkite-agent
+  assert_failure 4
+  assert_output --partial "annotation: Fjall stopped the deploy of **my-app** at its destruction consent."
+}
+
+@test "exit 4 from a deploy records withheld on a hook stamped at plugin major 32" {
+  local hook
+  hook="$(hook_stamped_at_plugin_major 32)"
+  fjall --version >/dev/null
+  fjall drain-remaining-plan-line >/dev/null
+  unstub fjall
+  stub fjall \
+    "--version : echo 'fjall/0.88.3'" \
+    "ci run deploy my-app --non-interactive : exit 4"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result withheld : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "annotate --style warning * : echo \"annotation: \$4\""
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "${hook}"
+
+  unstub buildkite-agent
+  assert_failure 4
+  assert_output --partial "annotation: Fjall stopped the deploy of **my-app** at its destruction consent."
+}
+
+# Stamped at 32, so the deploy guard of the withheld arm is what keeps a
+# destroy's exit 4 at `failure`.
+@test "exit 4 from a destroy records failure and posts no consent annotation, since only a deploy withholds" {
+  local hook
+  hook="$(hook_stamped_at_plugin_major 32)"
   fjall --version >/dev/null
   fjall drain-remaining-plan-line >/dev/null
   unstub fjall
@@ -1063,7 +1137,7 @@ teardown() {
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND="destroy"
 
-  run "$PWD/hooks/command"
+  run "${hook}"
 
   unstub buildkite-agent
   assert_failure 4
@@ -2473,6 +2547,26 @@ STEP_CLAIM_SET="meta-data set fjall-deploy:supersede-step ${STEP_CLAIM} : true"
   assert_failure
   assert_output --partial "HELD_BY_SET"
   assert_output --partial "ANNOTATION:This build deployed nothing. Build [#528](https://buildkite.com/acme/webapp-deploy/builds/528), the deploy before it, started a deploy and ended before recording its result, so this one would deploy over it."
+  refute_output --partial "Installing fjall"
+}
+
+@test "supersede held by a build whose deploy was withheld names the properties that consent" {
+  stub_supersede_module "echo 'supersede: held by #528, whose deploy result is withheld'; exit 11"
+  stub buildkite-agent \
+    "${STEP_CLAIM_GET}" \
+    "${STEP_CLAIM_SET}" \
+    "${SECRET_GET} : echo 'bkua_bats'" \
+    "${MARKED_READ}" \
+    "meta-data set fjall-deploy:held-by 528 : echo 'HELD_BY_SET'" \
+    "annotate --style error --context fjall-deploy-held * : printf 'ANNOTATION:%s\n' \"\$6\""
+  supersede_config
+
+  run "$PWD/hooks/command"
+
+  unstub buildkite-agent
+  assert_failure
+  assert_output --partial "HELD_BY_SET"
+  assert_output --partial "ANNOTATION:This build deployed nothing. Build [#528](https://buildkite.com/acme/webapp-deploy/builds/528), the deploy before it, recorded \`withheld\`, so this one would deploy over it. Its step log says why. If it prints neither a rerun hint nor a config change, retry that build's deploy step until it passes, then retry this one. If it prints a rerun hint, set \`remediate\` and \`destruction-consent-digest\` on the deploy step as the hint says. If it asks for a config change, make it in your own repository and commit it. A retry of that build runs without the change. The change's own marked build holds on the same deploy, and a retry of it or of this one holds again. So deploy the change with a Rebuild of the build that carries it, or with a build started from the dashboard, since neither holds. To deploy over it anyway, Rebuild this build, which never holds."
   refute_output --partial "Installing fjall"
 }
 

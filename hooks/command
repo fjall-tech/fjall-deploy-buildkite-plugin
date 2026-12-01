@@ -38,6 +38,13 @@ export -n FJALL_API_KEY
 # COMPATIBLE_CLI_MAJOR by the ci-plugin parity test.
 fjall_cli_default_major="40"
 
+# The plugin major this copy of the hook ships on. Every fjall main push that
+# changes the plugin republishes it on the current major's line, so a change to
+# the plugin's contract tests this rather than landing at the mint that moves
+# the major. scripts/sync-ci-plugin-major.mjs stamps it with the major, and the
+# ci-plugin parity test ties it to the scaffold's FJALL_DEPLOY_PLUGIN_MAJOR.
+fjall_plugin_major="31"
+
 # The `fjall` wrapper's declared `engines.node`. When the agent's node is below
 # this floor (or absent), the hook bootstraps node_version from nodejs.org.
 # The floor is a full version, not a major: 22.3.0 is a Node 22 the published
@@ -728,22 +735,28 @@ install_step() {
 # judge the deploy before this one. `$2` is that build's result as the check
 # names it.
 hold_deploy() {
-  local held_by="$1" held_result="${2-}" red_build outcome message
+  local held_by="$1" held_result="${2-}" red_build outcome next message
   if [ -n "${held_by}" ]; then
     buildkite-agent meta-data set "fjall-deploy:held-by" "${held_by}" || true
     red_build="#${held_by}"
     if [ -n "${BUILDKITE_BUILD_URL:-}" ]; then
       red_build="[#${held_by}](${BUILDKITE_BUILD_URL%/*}/${held_by})"
     fi
+    outcome="did not succeed"
+    next="Retry that build's deploy step until it passes, then retry this one."
     if [ "${held_result}" = "unfinished" ]; then
-      message="This build deployed nothing. Build ${red_build}, the deploy before it, started a deploy that has not ended, so this one would deploy over it. Wait for that deploy to end, then retry this one. To deploy over it anyway, Rebuild this build, which never holds."
-    else
-      outcome="did not succeed"
-      if [ "${held_result}" = "unrecorded" ]; then
-        outcome="started a deploy and ended before recording its result"
-      fi
-      message="This build deployed nothing. Build ${red_build}, the deploy before it, ${outcome}, so this one would deploy over it. Retry that build's deploy step until it passes, then retry this one. To deploy over it anyway, Rebuild this build, which never holds."
+      outcome="started a deploy that has not ended"
+      next="Wait for that deploy to end, then retry this one."
+    elif [ "${held_result}" = "withheld" ]; then
+      # Conditional, as the exit 4 annotation is, since not every exit 4 is a
+      # pending consent (FJL-5780). A change's own marked build holds on this
+      # same deploy, so the change arms name a Rebuild, never a retry.
+      outcome="recorded \`withheld\`"
+      next="Its step log says why. If it prints neither a rerun hint nor a config change, retry that build's deploy step until it passes, then retry this one. If it prints a rerun hint, set \`remediate\` and \`destruction-consent-digest\` on the deploy step as the hint says. If it asks for a config change, make it in your own repository and commit it. A retry of that build runs without the change. The change's own marked build holds on the same deploy, and a retry of it or of this one holds again. So deploy the change with a Rebuild of the build that carries it, or with a build started from the dashboard, since neither holds."
+    elif [ "${held_result}" = "unrecorded" ]; then
+      outcome="started a deploy and ended before recording its result"
     fi
+    message="This build deployed nothing. Build ${red_build}, the deploy before it, ${outcome}, so this one would deploy over it. ${next} To deploy over it anyway, Rebuild this build, which never holds."
   else
     message="This build deployed nothing. The check could not prove that the deploy before it succeeded. Retry this step. To deploy anyway, Rebuild this build, which never holds."
   fi
@@ -1102,6 +1115,13 @@ elif [ "${exit_code}" -eq 2 ]; then
 else
   result="failure"
 fi
+# A deploy the CLI withheld at its destruction consent records `withheld` from
+# plugin v32, the contract change that major makes. Below it the hook keeps
+# v31's word, `failure`.
+if [ "${cmd}" = "deploy" ] && [ "${exit_code}" -eq 4 ] && [ "${fjall_plugin_major}" -ge 32 ]; then
+  # TODO 2026-12-01, owner: CI plugins — tracked in FJL-5773
+  result="withheld"
+fi
 
 if command -v buildkite-agent > /dev/null 2>&1; then
   # Without `supersede`, reporting is best effort under set -e, so a transient
@@ -1135,9 +1155,9 @@ if command -v buildkite-agent > /dev/null 2>&1; then
   # Exit 4 = the CLI stopped a deploy at its destruction consent, which only a
   # deploy emits. The 4 is DESTRUCTION_WITHHELD_EXIT_CODE, and ciPluginParity
   # check 8 reads this arm, so keep both property names on its message line.
-  # TODO 2026-11-28, owner: CI plugins — tracked in FJL-5188
   # A limit, dated 28 November 2026: Node's own exit 4, a failed bootstrap,
-  # annotates too.
+  # annotates too, and from v32 records `withheld`.
+  # TODO 2026-12-01, owner: CI plugins — tracked in FJL-5780
   elif [ "${cmd}" = "deploy" ] && [ "${exit_code}" -eq 4 ]; then
     buildkite-agent annotate --style warning \
       "Fjall stopped the deploy of **${target}** at its destruction consent. The step log says why, and what applied before the stop, if anything did. If it prints a rerun hint, deploy again with \`remediate\` listing each \`<name>=<verb>\` the hint names and \`destruction-consent-digest\` set to the ticket's \`ticket digest:\` value. If it asks for a config change, make it in your own repository and commit it, since this job's checkout is discarded." || true
