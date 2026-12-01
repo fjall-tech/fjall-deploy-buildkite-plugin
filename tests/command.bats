@@ -363,6 +363,23 @@ stub_notice_reader() {
   stub node "--version : echo 'v${HOOK_NODE_VERSION}'" "$PWD/ci-notice.mjs --state * : [ \"\$3\" = \"\$(cat '${BATS_TEST_TMPDIR}/notice-path')\" ] || exit 9; $1"
 }
 
+# The CLI for one deploy whose argv is $1, which writes the line $2 to the
+# withheld record's file the hook names, or writes none when $2 is empty,
+# records that file's path in withheld-path, and exits 4. With $3 set to
+# link, it writes the line to a file beside that path and links the path to it.
+stub_withheld_cli() {
+  local write="printf '%s\n' '$2' > \"\${FJALL_CI_WITHHELD_FILE}\""
+  if [ "${3:-}" = "link" ]; then
+    write="printf '%s\n' '$2' > \"\${FJALL_CI_WITHHELD_FILE}.target\" && ln -s \"\${FJALL_CI_WITHHELD_FILE}.target\" \"\${FJALL_CI_WITHHELD_FILE}\""
+  fi
+  fjall --version >/dev/null
+  fjall drain-remaining-plan-line >/dev/null
+  unstub fjall
+  stub fjall \
+    "--version : echo 'fjall/0.88.3'" \
+    "$1 : echo \"\${FJALL_CI_WITHHELD_FILE}\" > '${BATS_TEST_TMPDIR}/withheld-path'; [ -z '$2' ] || { ${write}; }; exit 4"
+}
+
 setup() {
   load "$BATS_PLUGIN_PATH/load.bash"
 
@@ -1021,9 +1038,10 @@ teardown() {
 
 # The CLI withholds a deploy until its destructive changes are consented, and
 # withholds a rerun whose digest no longer matches its ticket, so a rerun
-# with consents can exit 4 too. Either names the consenting properties. The
-# word it records depends on the stamped plugin major, which the pair below
-# pins.
+# with consents can exit 4 too. Below plugin major 32 either names the
+# consenting properties. The word it records and the warning it posts depend
+# on the stamped plugin major and, from 32, on the CLI's withheld record,
+# which the cases below pin.
 @test "exit 4 on a consented rerun propagates and names the properties that consent" {
   fjall --version >/dev/null
   fjall drain-remaining-plan-line >/dev/null
@@ -1070,18 +1088,15 @@ teardown() {
   assert_output --partial "annotation: Fjall stopped the deploy of **platform** at its destruction consent."
 }
 
-# One deploy that exits 4, on the hook stamped below plugin major 32 and at
-# it. The 2 cases assert different words for the same exit, so an arm that
-# ignores the stamped major fails one of them.
+# One deploy that exits 4 and writes the same withheld record, on the hook
+# stamped below plugin major 32 and at it. The 2 cases assert different words
+# and warnings for the same exit, so an arm that ignores the stamped major
+# fails one of them. Below 32 the record changes nothing, so v31's warning is
+# asserted whole.
 @test "exit 4 from a deploy records failure on a hook stamped below plugin major 32" {
   local hook
   hook="$(hook_stamped_at_plugin_major 31)"
-  fjall --version >/dev/null
-  fjall drain-remaining-plan-line >/dev/null
-  unstub fjall
-  stub fjall \
-    "--version : echo 'fjall/0.88.3'" \
-    "ci run deploy my-app --non-interactive : exit 4"
+  stub_withheld_cli "ci run deploy my-app --non-interactive" "fjall-withheld v1 pin-pending no-rerun"
   stub buildkite-agent \
     "meta-data set fjall-deploy:result failure : true" \
     "meta-data set fjall-deploy:duration * : true" \
@@ -1093,18 +1108,14 @@ teardown() {
 
   unstub buildkite-agent
   assert_failure 4
-  assert_output --partial "annotation: Fjall stopped the deploy of **my-app** at its destruction consent."
+  assert_line "annotation: Fjall stopped the deploy of **my-app** at its destruction consent. The step log says why, and what applied before the stop, if anything did. If it prints a rerun hint, deploy again with \`remediate\` listing each \`<name>=<verb>\` the hint names and \`destruction-consent-digest\` set to the ticket's \`ticket digest:\` value. If it asks for a config change, make it in your own repository and commit it, since this job's checkout is discarded."
+  refute_output --partial "no withheld record"
 }
 
 @test "exit 4 from a deploy records withheld on a hook stamped at plugin major 32" {
   local hook
   hook="$(hook_stamped_at_plugin_major 32)"
-  fjall --version >/dev/null
-  fjall drain-remaining-plan-line >/dev/null
-  unstub fjall
-  stub fjall \
-    "--version : echo 'fjall/0.88.3'" \
-    "ci run deploy my-app --non-interactive : exit 4"
+  stub_withheld_cli "ci run deploy my-app --non-interactive" "fjall-withheld v1 pin-pending no-rerun"
   stub buildkite-agent \
     "meta-data set fjall-deploy:result withheld : true" \
     "meta-data set fjall-deploy:duration * : true" \
@@ -1116,20 +1127,178 @@ teardown() {
 
   unstub buildkite-agent
   assert_failure 4
-  assert_output --partial "annotation: Fjall stopped the deploy of **my-app** at its destruction consent."
+  assert_line "annotation: Fjall stopped the deploy of **my-app** at its pin remediation, and applied nothing. The step log says why and what to do next. If it asks for a config change, make it in your own repository and commit it, since this job's checkout is discarded."
 }
 
-# Stamped at 32, so the deploy guard of the withheld arm is what keeps a
-# destroy's exit 4 at `failure`.
+# From plugin major 32 the record's kind chooses the warning. Only a
+# destruction stop whose hint names a rerun names the 2 consent properties.
+@test "a destruction stop whose hint names a rerun names the properties that consent at plugin major 32" {
+  local hook
+  hook="$(hook_stamped_at_plugin_major 32)"
+  stub_withheld_cli "ci run deploy my-app --non-interactive" "fjall-withheld v1 destruction-pending rerun"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result withheld : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "annotate --style warning * : echo \"annotation: \$4\""
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "${hook}"
+
+  unstub buildkite-agent
+  assert_failure 4
+  assert_line "annotation: Fjall stopped the deploy of **my-app** at its destruction consent. The step log says why, and what applied before the stop, if anything did. Deploy again with \`remediate\` listing each \`<name>=<verb>\` its rerun hint names and \`destruction-consent-digest\` set to the ticket's \`ticket digest:\` value."
+}
+
+@test "a destruction stop this CLI can't carry out names no consent property at plugin major 32" {
+  local hook
+  hook="$(hook_stamped_at_plugin_major 32)"
+  stub_withheld_cli "ci run deploy my-app --non-interactive" "fjall-withheld v1 destruction-pending no-rerun"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result withheld : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "annotate --style warning * : echo \"annotation: \$4\""
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "${hook}"
+
+  unstub buildkite-agent
+  assert_failure 4
+  assert_line "annotation: Fjall stopped the deploy of **my-app** at its destruction consent. The consent was given, but this CLI can't carry it out yet, so it prints no rerun hint. The step log says why, and what applied before the stop, if anything did."
+  refute_output --partial "remediate"
+}
+
+@test "a withheld exit no handler named points at the step log at plugin major 32" {
+  local hook
+  hook="$(hook_stamped_at_plugin_major 32)"
+  stub_withheld_cli "ci run deploy my-app --non-interactive" "fjall-withheld v1 unnamed no-rerun"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result withheld : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "annotate --style warning * : echo \"annotation: \$4\""
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "${hook}"
+
+  unstub buildkite-agent
+  assert_failure 4
+  assert_line "annotation: Fjall stopped the deploy of **my-app** with its withheld exit. The step log says why."
+}
+
+@test "a tier deploy's withheld record names the tier at plugin major 32" {
+  local hook
+  hook="$(hook_stamped_at_plugin_major 32)"
+  stub_withheld_cli "platform deploy --non-interactive" "fjall-withheld v1 destruction-pending rerun"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result withheld : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "annotate --style warning * : echo \"annotation: \$4\""
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="platform"
+
+  run "${hook}"
+
+  unstub buildkite-agent
+  assert_failure 4
+  assert_output --partial "annotation: Fjall stopped the deploy of **platform** at its destruction consent."
+}
+
+# Node exits 4 when it fails to start, before any CLI code runs, and a CLI
+# before 41.0.0 writes no record either. Neither is a consent stop, so from
+# plugin major 32 such an exit stays a failure with no consent annotation, and
+# so does a line that is not the CLI's record, or a link to a record, which the
+# CLI's settle never writes. The buildkite-agent stubs plan no annotation, so
+# one posted fails the unstub.
+@test "exit 4 from a deploy with no withheld record records failure, posts no annotation and says why at plugin major 32" {
+  local hook index
+  local -a records=("" "fjall-withheld v2 destruction-pending rerun" "fjall-withheld v1 destruction-pending rerun now" "fjall-withheld v1 destruction-pending rerun")
+  local -a writes=("" "" "" "link")
+  hook="$(hook_stamped_at_plugin_major 32)"
+  for index in "${!records[@]}"; do
+    restub_agent_tools
+    stub_withheld_cli "ci run deploy my-app --non-interactive" "${records[index]}" "${writes[index]}"
+    stub buildkite-agent \
+      "meta-data set fjall-deploy:result failure : true" \
+      "meta-data set fjall-deploy:duration * : true"
+
+    export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+    run "${hook}"
+
+    unstub buildkite-agent
+    assert_failure 4
+    assert_line "This deploy's exit 4 came with no withheld record this hook reads, so it records failure and posts no consent warning. Node writes none when it fails to start with its own exit 4, and nor does a CLI before 41.0.0."
+  done
+}
+
+# Every run names a file in a directory of its own, so neither a record an
+# earlier run left nor a path the job exports reads as this run's. 2 runs
+# name 2 paths, and the job's own file is left as it was.
+@test "the withheld record's file is new for every run, in place of one the job exports, and gone after the run" {
+  local hook path first_path="" run_index
+  hook="$(hook_stamped_at_plugin_major 32)"
+  printf '%s\n' "fjall-withheld v1 destruction-pending rerun" > "$BATS_TEST_TMPDIR/exported-record"
+  export FJALL_CI_WITHHELD_FILE="$BATS_TEST_TMPDIR/exported-record"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  for run_index in 1 2; do
+    restub_agent_tools
+    stub_withheld_cli "ci run deploy my-app --non-interactive" ""
+    stub buildkite-agent \
+      "meta-data set fjall-deploy:result failure : true" \
+      "meta-data set fjall-deploy:duration * : true"
+
+    run "${hook}"
+
+    unstub buildkite-agent
+    assert_failure 4
+    path="$(cat "$BATS_TEST_TMPDIR/withheld-path")"
+    [ -n "${path}" ]
+    [ "${path}" != "$BATS_TEST_TMPDIR/exported-record" ]
+    [ "${path}" != "${first_path}" ]
+    first_path="${path}"
+    run test -e "$(dirname "${path}")"
+    assert_failure
+  done
+  run cat "$BATS_TEST_TMPDIR/exported-record"
+  assert_output "fjall-withheld v1 destruction-pending rerun"
+}
+
+# A withheld record's directory the hook can't make leaves the CLI an empty
+# path, so the exit reads as a failure and the step log says why. mktemp
+# makes no directory at all here, so the notice goes unread too.
+@test "a withheld record directory that can't be made leaves exit 4 a failure and says so at plugin major 32" {
+  local hook
+  hook="$(hook_stamped_at_plugin_major 32)"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_JOB_ID="job-7"
+  mkdir -p "$BATS_TEST_TMPDIR/no-dirs"
+  printf '%s\n' '#!/usr/bin/env bash' '[ "${1-}" != -d ] || exit 1' "exec '$(command -v mktemp)' \"\$@\"" > "$BATS_TEST_TMPDIR/no-dirs/mktemp"
+  chmod +x "$BATS_TEST_TMPDIR/no-dirs/mktemp"
+  stub_withheld_cli "ci run deploy my-app --non-interactive" ""
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result failure : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "meta-data set fjall-deploy:key-runway unread : true" \
+    "annotate --style warning --context fjall-key-runway-job-7 * : true"
+
+  PATH="$BATS_TEST_TMPDIR/no-dirs:${PATH}" run "${hook}"
+
+  unstub buildkite-agent
+  assert_failure 4
+  assert_line "This deploy's exit 4 came with no withheld record this hook reads, so it records failure and posts no consent warning. The withheld record's temporary directory could not be made."
+  [ -z "$(cat "$BATS_TEST_TMPDIR/withheld-path")" ]
+}
+
+# Stamped at 32, and the destroy writes a record the pattern matches, as the
+# CLI does for any exit 4 it chooses. So only the deploy guards keep a
+# destroy's exit 4 at `failure`, with neither a warning nor the no record
+# line.
 @test "exit 4 from a destroy records failure and posts no consent annotation, since only a deploy withholds" {
   local hook
   hook="$(hook_stamped_at_plugin_major 32)"
-  fjall --version >/dev/null
-  fjall drain-remaining-plan-line >/dev/null
-  unstub fjall
-  stub fjall \
-    "--version : echo 'fjall/0.88.3'" \
-    "ci run destroy my-app --non-interactive : exit 4"
+  stub_withheld_cli "ci run destroy my-app --non-interactive" "fjall-withheld v1 unnamed no-rerun"
   stub buildkite-agent \
     "meta-data set fjall-deploy:result failure : true" \
     "meta-data set fjall-deploy:duration * : true"
@@ -1142,6 +1311,7 @@ teardown() {
   unstub buildkite-agent
   assert_failure 4
   refute_output --partial "annotation:"
+  refute_output --partial "no withheld record"
 }
 
 @test "remediate without destruction-consent-digest is refused before install, on an app or a tier deploy" {
@@ -1733,19 +1903,21 @@ teardown() {
 
 # The class, for a variable added later: the hook sets no upper-case name
 # but PATH, which hands the CLI a bootstrapped Node, FJALL_API_KEY, the
-# token's own name, FJALL_CI_NOTICE_FILE, the notice file it reads back, and
-# IFS, in any form variables_set_in reads, which covers every form the hook
-# uses. IFS is allowed only as the prefix of a read, which bash scopes to that
-# builtin, so every assignment to it outside a comment line, counted one by
-# one, must be one. A name set in a form it does not read goes unseen, so a
-# variable the hook sets in a new form needs the helper taught that form.
-@test "the hook sets no upper-case variable but PATH, FJALL_API_KEY, FJALL_CI_NOTICE_FILE and a read's IFS" {
+# token's own name, FJALL_CI_NOTICE_FILE, the notice file it reads back,
+# FJALL_CI_WITHHELD_FILE, the withheld record it reads back, and IFS, in any
+# form variables_set_in reads, which covers every form the hook uses. IFS is
+# allowed only as the prefix of a read, which bash scopes to that builtin, so
+# every assignment to it outside a comment line, counted one by one, must be
+# one. A name set in a form it does not read goes unseen, so a variable the
+# hook sets in a new form needs the helper taught that form.
+@test "the hook sets no upper-case variable but PATH, FJALL_API_KEY, FJALL_CI_NOTICE_FILE, FJALL_CI_WITHHELD_FILE and a read's IFS" {
   local names ifs_sets ifs_count read_count
   names="$(variables_set_in "$PWD/hooks/command" | sort -u)"
   [ -n "${names}" ]
   run grep -E '^[A-Z]' <<< "${names}"
   assert_output "FJALL_API_KEY
 FJALL_CI_NOTICE_FILE
+FJALL_CI_WITHHELD_FILE
 IFS
 PATH"
   ifs_sets="$(grep -vE '^[[:space:]]*#' "$PWD/hooks/command" | grep -oE '(^|[^A-Za-z0-9_$])IFS\+?=( read -r )?')"
@@ -2566,7 +2738,7 @@ STEP_CLAIM_SET="meta-data set fjall-deploy:supersede-step ${STEP_CLAIM} : true"
   unstub buildkite-agent
   assert_failure
   assert_output --partial "HELD_BY_SET"
-  assert_output --partial "ANNOTATION:This build deployed nothing. Build [#528](https://buildkite.com/acme/webapp-deploy/builds/528), the deploy before it, recorded \`withheld\`, so this one would deploy over it. Its step log says why. If it prints neither a rerun hint nor a config change, retry that build's deploy step until it passes, then retry this one. If it prints a rerun hint, set \`remediate\` and \`destruction-consent-digest\` on the deploy step as the hint says. If it asks for a config change, make it in your own repository and commit it. A retry of that build runs without the change. The change's own marked build holds on the same deploy, and a retry of it or of this one holds again. So deploy the change with a Rebuild of the build that carries it, or with a build started from the dashboard, since neither holds. To deploy over it anyway, Rebuild this build, which never holds."
+  assert_output --partial "ANNOTATION:This build deployed nothing. Build [#528](https://buildkite.com/acme/webapp-deploy/builds/528), the deploy before it, recorded \`withheld\`, so this one would deploy over it. Its step log says why. A retry of that build deploys the same commit with the same properties, so it is not the cure. If it prints a rerun hint, set \`remediate\` and \`destruction-consent-digest\` on the deploy step as the hint says. If it asks for a config change, make it in your own repository and commit it. Otherwise do what the log says. The change's own marked build holds on the same deploy, and a retry of it or of this one holds again. So deploy the change with a Rebuild of the build that carries it, or with a build started from the dashboard, since neither holds. To deploy over it anyway, Rebuild this build, which never holds."
   refute_output --partial "Installing fjall"
 }
 

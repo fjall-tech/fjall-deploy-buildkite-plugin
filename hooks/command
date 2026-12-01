@@ -67,9 +67,9 @@ node_sha256_arm64="dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca3
 # upper-case variable the job exports reaches the CLI, and with it the job's
 # infrastructure.ts and image builds, as the job set it. On purpose, the hook
 # sets PATH on the Node bootstrap path, FJALL_API_KEY when it fetches the
-# token, FJALL_CI_NOTICE_FILE on every run, IFS only as the prefix of the read
-# that prints a refused secret read's message, which bash scopes to that read,
-# and the directory the CLI runs in.
+# token, FJALL_CI_NOTICE_FILE and FJALL_CI_WITHHELD_FILE on every run, IFS only
+# as the prefix of a read, which bash scopes to that read, and the directory
+# the CLI runs in.
 cmd="${BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND:-deploy}"
 target="${BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET:-}"
 service="${BUILDKITE_PLUGIN_FJALL_DEPLOY_SERVICE:-}"
@@ -635,8 +635,8 @@ agent_secret_cause() {
 # Every temporary path the hook makes is removed on exit, a set -e abort
 # included, so a persistent self-hosted agent keeps none per build. Each starts
 # empty, so an exit before it is made removes nothing a job exported.
-node_tmp="" notice_dir="" log_file="" agent_secret_dir=""
-trap 'rm -rf -- ${node_tmp:+"${node_tmp}"} ${notice_dir:+"${notice_dir}"} ${log_file:+"${log_file}"} ${agent_secret_dir:+"${agent_secret_dir}"}' EXIT
+node_tmp="" notice_dir="" withheld_dir="" log_file="" agent_secret_dir=""
+trap 'rm -rf -- ${node_tmp:+"${node_tmp}"} ${notice_dir:+"${notice_dir}"} ${withheld_dir:+"${withheld_dir}"} ${log_file:+"${log_file}"} ${agent_secret_dir:+"${agent_secret_dir}"}' EXIT
 
 # The deploy token comes from the environment when that supplies it, else
 # from Buildkite's secret store (read_agent_secret reads the pipeline's
@@ -748,11 +748,12 @@ hold_deploy() {
       outcome="started a deploy that has not ended"
       next="Wait for that deploy to end, then retry this one."
     elif [ "${held_result}" = "withheld" ]; then
-      # Conditional, as the exit 4 annotation is, since not every exit 4 is a
-      # pending consent (FJL-5780). A change's own marked build holds on this
-      # same deploy, so the change arms name a Rebuild, never a retry.
+      # Conditional, since the held build can't read which outcome the
+      # withheld deploy's record named, and a pin stop or a consent the CLI
+      # can't carry out names no rerun. A change's own marked build holds on
+      # this same deploy, so the change arms name a Rebuild, never a retry.
       outcome="recorded \`withheld\`"
-      next="Its step log says why. If it prints neither a rerun hint nor a config change, retry that build's deploy step until it passes, then retry this one. If it prints a rerun hint, set \`remediate\` and \`destruction-consent-digest\` on the deploy step as the hint says. If it asks for a config change, make it in your own repository and commit it. A retry of that build runs without the change. The change's own marked build holds on the same deploy, and a retry of it or of this one holds again. So deploy the change with a Rebuild of the build that carries it, or with a build started from the dashboard, since neither holds."
+      next="Its step log says why. A retry of that build deploys the same commit with the same properties, so it is not the cure. If it prints a rerun hint, set \`remediate\` and \`destruction-consent-digest\` on the deploy step as the hint says. If it asks for a config change, make it in your own repository and commit it. Otherwise do what the log says. The change's own marked build holds on the same deploy, and a retry of it or of this one holds again. So deploy the change with a Rebuild of the build that carries it, or with a build started from the dashboard, since neither holds."
     elif [ "${held_result}" = "unrecorded" ]; then
       outcome="started a deploy and ended before recording its result"
     fi
@@ -1086,11 +1087,23 @@ if [ -z "${tier_noun}" ]; then
   fi
 fi
 
+# The CLI writes its withheld record here when it exits 4 itself, which tells
+# its own withheld deploy from Node's exit 4, a failed start, which writes
+# none. The directory is new on every run, a tier's included, so no record an
+# earlier run left can be read as this one's.
+withheld_file=""
+withheld_unmade=""
+if withheld_dir="$(mktemp -d)" && [ -n "${withheld_dir}" ]; then
+  withheld_file="${withheld_dir}/withheld"
+else
+  withheld_unmade="The withheld record's temporary directory could not be made."
+fi
+
 log_file="$(mktemp)"
 start=$(date +%s)
 
 set +e
-FJALL_CI_NOTICE_FILE="${notice_file}" run_cli "${args[@]}" 2>&1 | tee "${log_file}"
+FJALL_CI_NOTICE_FILE="${notice_file}" FJALL_CI_WITHHELD_FILE="${withheld_file}" run_cli "${args[@]}" 2>&1 | tee "${log_file}"
 exit_code=${PIPESTATUS[0]}
 set -e
 
@@ -1100,6 +1113,22 @@ duration=$((end - start))
 # The CLI prints "Approval token: <token>" when a plan has pending changes
 token_line=$(grep -m1 '^Approval token: ' "${log_file}" || true)
 rm -f "${log_file}"
+
+# The CLI's withheld record, read only for a deploy's exit 4. A line that
+# doesn't match leaves withheld_kind empty, as no record does, and so does a
+# link or anything but a regular file, which the CLI's settle never writes.
+# ciPluginParity check 8 holds this pattern to the CLI's
+# WITHHELD_RECORD_PREFIX and WITHHELD_RECORD_KINDS, and each kind to its
+# warning below.
+withheld_pattern='^fjall-withheld v1 (destruction-pending rerun|destruction-pending no-rerun|pin-pending no-rerun|unnamed no-rerun)$'
+withheld_kind=""
+if [ "${cmd}" = "deploy" ] && [ "${exit_code}" -eq 4 ] && [ -f "${withheld_file}" ] && [ ! -L "${withheld_file}" ]; then
+  withheld_line=""
+  IFS= read -r withheld_line < "${withheld_file}" || true
+  if [[ "${withheld_line}" =~ ${withheld_pattern} ]]; then
+    withheld_kind="${BASH_REMATCH[1]}"
+  fi
+fi
 
 # Exit 2 = the run stopped without failing: a plan with changes pending
 # approval, a plan refused at the approval gate, or a run cancelled before it
@@ -1115,12 +1144,16 @@ elif [ "${exit_code}" -eq 2 ]; then
 else
   result="failure"
 fi
-# A deploy the CLI withheld at its destruction consent records `withheld` from
-# plugin v32, the contract change that major makes. Below it the hook keeps
-# v31's word, `failure`.
+# A deploy the CLI withheld records `withheld` from plugin v32, the contract
+# change that major makes, and only beside the CLI's record. Below it the hook
+# keeps v31's word, `failure`.
 if [ "${cmd}" = "deploy" ] && [ "${exit_code}" -eq 4 ] && [ "${fjall_plugin_major}" -ge 32 ]; then
-  # TODO 2026-12-01, owner: CI plugins — tracked in FJL-5773
-  result="withheld"
+  if [ -n "${withheld_kind}" ]; then
+    # TODO 2026-12-01, owner: CI plugins — tracked in FJL-5773
+    result="withheld"
+  else
+    echo "This deploy's exit 4 came with no withheld record this hook reads, so it records failure and posts no consent warning. ${withheld_unmade:-Node writes none when it fails to start with its own exit 4, and nor does a CLI before 41.0.0.}"
+  fi
 fi
 
 if command -v buildkite-agent > /dev/null 2>&1; then
@@ -1152,15 +1185,27 @@ if command -v buildkite-agent > /dev/null 2>&1; then
   elif [ "${result}" = "plan-pending" ]; then
     buildkite-agent annotate --style warning \
       "Fjall stopped **${target}** before it completed: the approval gate refused the plan, or the run was cancelled. A cancelled run can stop after applying part of its change; the step log says which." || true
-  # Exit 4 = the CLI stopped a deploy at its destruction consent, which only a
-  # deploy emits. The 4 is DESTRUCTION_WITHHELD_EXIT_CODE, and ciPluginParity
-  # check 8 reads this arm, so keep both property names on its message line.
-  # A limit, dated 28 November 2026: Node's own exit 4, a failed bootstrap,
-  # annotates too, and from v32 records `withheld`.
-  # TODO 2026-12-01, owner: CI plugins — tracked in FJL-5780
-  elif [ "${cmd}" = "deploy" ] && [ "${exit_code}" -eq 4 ]; then
+  # Exit 4 is DESTRUCTION_WITHHELD_EXIT_CODE, the CLI's withheld exit, and
+  # Node's own exit on a failed start too. ciPluginParity check 8 reads both
+  # arms, so keep both property names on each consent line. Below plugin v32
+  # the hook keeps v31's warning on every deploy exit 4, as that major always
+  # has. From v32 the CLI's record chooses the warning.
+  elif [ "${fjall_plugin_major}" -lt 32 ] && [ "${cmd}" = "deploy" ] && [ "${exit_code}" -eq 4 ]; then
     buildkite-agent annotate --style warning \
       "Fjall stopped the deploy of **${target}** at its destruction consent. The step log says why, and what applied before the stop, if anything did. If it prints a rerun hint, deploy again with \`remediate\` listing each \`<name>=<verb>\` the hint names and \`destruction-consent-digest\` set to the ticket's \`ticket digest:\` value. If it asks for a config change, make it in your own repository and commit it, since this job's checkout is discarded." || true
+  elif [ "${fjall_plugin_major}" -ge 32 ] && [ -n "${withheld_kind}" ]; then
+    withheld_warning=""
+    case "${withheld_kind}" in
+      "destruction-pending rerun")
+        withheld_warning="Fjall stopped the deploy of **${target}** at its destruction consent. The step log says why, and what applied before the stop, if anything did. Deploy again with \`remediate\` listing each \`<name>=<verb>\` its rerun hint names and \`destruction-consent-digest\` set to the ticket's \`ticket digest:\` value." ;;
+      "destruction-pending no-rerun")
+        withheld_warning="Fjall stopped the deploy of **${target}** at its destruction consent. The consent was given, but this CLI can't carry it out yet, so it prints no rerun hint. The step log says why, and what applied before the stop, if anything did." ;;
+      "pin-pending no-rerun")
+        withheld_warning="Fjall stopped the deploy of **${target}** at its pin remediation, and applied nothing. The step log says why and what to do next. If it asks for a config change, make it in your own repository and commit it, since this job's checkout is discarded." ;;
+      "unnamed no-rerun")
+        withheld_warning="Fjall stopped the deploy of **${target}** with its withheld exit. The step log says why." ;;
+    esac
+    buildkite-agent annotate --style warning "${withheld_warning}" || true
   fi
 fi
 
