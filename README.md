@@ -581,8 +581,9 @@ v32 is published with fjall 41.0.0, and installs CLI 41 by default. A pipeline p
 
 - **A withheld deploy's result:** a deploy the CLI withholds, exit `4`, now records `fjall-deploy:result` as `withheld`, where v31 records `failure`. It does so only beside the withheld record that CLI 41.0.0 or later writes. A pipeline or tool that reads `failure` to catch a deploy that didn't succeed should read `withheld` as well. A marked build holds on a `withheld` deploy before it as it does on `failure`, and its annotation names `remediate` and `destruction-consent-digest`. A destroy that exits `4` still records `failure`.
 - **A withheld deploy's warning:** the annotation now follows the CLI's withheld record, and only a destruction stop whose rerun hint names consents names `remediate` and `destruction-consent-digest`. That hint needs CLI 41.0.0 or later. A deploy's exit `4` with no record, from a Node that fails to start or a CLI before 41.0.0, records `failure` and posts no annotation, where v31 posts its consent warning on every deploy exit `4`. So a pipeline that moves to v32 but pins a CLI before 41.0.0 gets neither the `withheld` result nor the warning.
+- **The agent's Node:** the plugin now needs Node 22.20.0 or later on 22, or 24.5.0 or later, as CLI 41 does, whatever CLI version the pipeline pins, since older releases bundle an OpenSSL with no post quantum key exchange. On a Linux x64 or arm64 agent with an older Node, the plugin installs its own pinned Node for the step, as v31 does below 22.12.0. On any other agent the step stops and names the Node to install.
 
-Rollback: the pipeline's owner pins the previous major, `v31`, which records `failure` and posts its consent warning for every deploy exit `4`.
+Rollback: the pipeline's owner pins the previous major, `v31`, which records `failure` and posts its consent warning for every deploy exit `4`, and whose Node floor is 22.12.0.
 
 ### v30.0.0
 
@@ -650,7 +651,7 @@ When the [build summary](#build-summary) can't show everything, the step log say
 
 ## Requirements
 
-- Node.js >= 22.12.0 — if the agent's node is below that floor (or absent), the plugin bootstraps a pinned Node build from nodejs.org, SHA-256-verified before use (a Linux x64 or arm64 agent with `curl` and `tar` is required for the bootstrap path; a download that stalls is cut and retried, and fails rather than holding the step)
+- Node.js 22.20.0 or later on 22, or 24.5.0 or later, from v32. v31's floor is 22.12.0. If the agent's node is below the floor (or absent), the plugin bootstraps a pinned Node build from nodejs.org, SHA-256-verified before use (a Linux x64 or arm64 agent with `curl` and `tar` is required for the bootstrap path; a download that stalls is cut and retried, and fails rather than holding the step)
 - npm
 - Docker with buildx — every `build`, and every application deploy that builds a container image; on the 39.x CLI, every application deploy without `mode: infra-only` or `skip-build` checks for buildx before it starts, whatever the app builds (see [`docker: command not found`](#docker-command-not-found))
 - buildx 0.21.0 or later for the [build summary](#build-summary), and 0.23.0 or later for `build-record`. With an older buildx the deploy runs as before, and the step log says what the summary left out

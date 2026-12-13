@@ -45,12 +45,17 @@ fjall_cli_default_major="40"
 # ci-plugin parity test ties it to the scaffold's FJALL_DEPLOY_PLUGIN_MAJOR.
 fjall_plugin_major="31"
 
-# The `fjall` wrapper's declared `engines.node`. When the agent's node is below
-# this floor (or absent), the hook bootstraps node_version from nodejs.org.
-# The floor is a full version, not a major: 22.3.0 is a Node 22 the published
-# package refuses. Kept in lockstep with wrappers/fjall/package.json's
-# `engines.node` by the ci-plugin parity test.
-node_floor="22.12.0"
+# The `fjall` wrapper's declared `engines.node`, `^<node_floor> ||
+# >=<node_floor_next>`, whose releases bundle OpenSSL 3.5 (FJL-5974). From
+# plugin major 32, when the agent's node is outside it (or absent), the hook
+# bootstraps node_version from nodejs.org. The floors are full versions, not
+# majors, since 22.3.0 is a Node 22 the published package refuses. Kept in
+# lockstep with wrappers/fjall/package.json's `engines.node` by the ci-plugin
+# parity test. Below plugin major 32 the hook keeps v31's one floor,
+# node_floor_before_32, whatever cli-version a pipeline pins.
+node_floor="22.20.0"
+node_floor_next="24.5.0"
+node_floor_before_32="22.12.0"
 
 # The Node build the hook installs when it bootstraps, verified against a
 # pinned SHA-256 before use — a tampered or truncated tarball aborts the run
@@ -652,41 +657,70 @@ if [ -z "${FJALL_API_KEY:-}" ] && command -v buildkite-agent > /dev/null 2>&1; t
   agent_secret_value=""
 fi
 
-# Bootstrap Node when the agent's runtime is below the wrapper's floor (or
-# absent). Fetch the pinned build, verify its SHA-256 before extracting, and
-# prepend it to PATH so `npm`/`fjall` resolve to it. A digest mismatch aborts
-# under `set -e` rather than executing an unverified binary.
+# Whether version $1 is older than $2. Compares the FULL version, not the
+# major: an agent on 22.3.0 passes a `-lt 22` test and still cannot run the
+# CLI. `sort -V` orders versions and is present on GNU coreutils, macOS and
+# busybox; the lower of the pair is $1 exactly when $1 is older. The first line
+# is taken by expansion rather than `| head -n 1`: head exits on the first
+# line, and the SIGPIPE that lands on sort fails the whole substitution under
+# `pipefail`. A sort that fails stops the hook here, with sort's status, since
+# `set -e` is off inside the caller's `if`.
+node_older() {
+  local sorted status
+  [ "$1" != "$2" ] || return 1
+  sorted="$(printf '%s\n%s\n' "$1" "$2" | sort -V)" || {
+    status=$?
+    echo "^^^ +++"
+    echo "Error: sort -V couldn't compare the agent's Node with the version this plugin needs; install a sort that takes -V, such as GNU coreutils'."
+    exit "${status}"
+  }
+  [ "${sorted%%$'\n'*}" = "$1" ]
+}
+
+# Whether this plugin refuses Node $1. From plugin major 32 it needs the range
+# CLI 41 needs, whatever cli-version a pipeline pins.
+node_refused() {
+  local floor="${node_floor_before_32}"
+  if [ "${fjall_plugin_major}" -ge 32 ]; then
+    floor="${node_floor_next}"
+    [ "${1%%.*}" != "${node_floor%%.*}" ] || floor="${node_floor}"
+  fi
+  node_older "$1" "${floor}"
+}
+
+# Bootstrap Node when this plugin refuses the agent's (or it has none). Fetch
+# the pinned build, verify its SHA-256 before extracting, and prepend it to
+# PATH so `npm`/`fjall` resolve to it. A digest mismatch aborts under `set -e`
+# rather than executing an unverified binary.
 node_agent_version="0.0.0"
 if command -v node > /dev/null 2>&1; then
   node_agent_version="$(node --version 2>/dev/null || echo v0.0.0)"
   node_agent_version="${node_agent_version#v}"
 fi
 node_agent_version="${node_agent_version:-0.0.0}"
-# Compare the FULL version, not the major: an agent on 22.3.0 passes a
-# `-lt 22` test and still cannot run the CLI. `sort -V` orders versions and is
-# present on GNU coreutils, macOS and busybox; the lower of the pair is the
-# agent's exactly when the agent is below the floor. The first line is taken by
-# expansion rather than `| head -n 1`: head exits on the first line, and the
-# SIGPIPE that lands on sort fails the whole substitution under `pipefail`.
-node_sorted="$(printf '%s\n%s\n' "${node_agent_version}" "${node_floor}" | sort -V)"
-node_lowest="${node_sorted%%$'\n'*}"
-if [ "${node_agent_version}" != "${node_floor}" ] && [ "${node_lowest}" = "${node_agent_version}" ]; then
+node_agent_said="Node ${node_agent_version}"
+[ "${node_agent_version}" != "0.0.0" ] || node_agent_said="no Node it can run"
+node_wanted="${node_floor_before_32} or later"
+if [ "${fjall_plugin_major}" -ge 32 ]; then
+  node_wanted="${node_floor} or later on ${node_floor%%.*}, or ${node_floor_next} or later"
+fi
+if node_refused "${node_agent_version}"; then
   # The pinned builds are Linux tarballs, and `uname -m` spells arm64 the same
   # on macOS: without this, a macOS agent would put a Linux ELF first on PATH
   # and die at `npm install` with an exec-format error that names nothing.
   node_os="$(uname -s)"
   if [ "${node_os}" != "Linux" ]; then
     echo "^^^ +++"
-    echo "Error: agent node ${node_agent_version} is below ${node_floor}, and the Node bootstrap installs Linux builds only (this agent runs ${node_os}); install Node >= ${node_floor} on the agent."
+    echo "Error: the agent has ${node_agent_said} and this plugin needs ${node_wanted}, and the Node bootstrap installs Linux builds only (this agent runs ${node_os}); install Node ${node_wanted} on the agent."
     exit 1
   fi
-  echo "--- :node: Bootstrapping Node ${node_version} (agent node: ${node_agent_version}, floor: ${node_floor})"
+  echo "--- :node: Bootstrapping Node ${node_version} (the agent has ${node_agent_said}, and this plugin needs ${node_wanted})"
   case "$(uname -m)" in
     x86_64 | amd64) node_arch="x64"; node_sha256="${node_sha256_x64}" ;;
     aarch64 | arm64) node_arch="arm64"; node_sha256="${node_sha256_arm64}" ;;
     *)
       echo "^^^ +++"
-      echo "Error: unsupported architecture '$(uname -m)' for Node bootstrap; install Node >= ${node_floor} on the agent."
+      echo "Error: unsupported architecture '$(uname -m)' for Node bootstrap; install Node ${node_wanted} on the agent."
       exit 1
       ;;
   esac

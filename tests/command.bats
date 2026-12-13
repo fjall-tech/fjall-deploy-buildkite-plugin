@@ -3,11 +3,13 @@
 # The hook's pins are READ here, never restated. A literal copy in this file
 # rots silently — a hardcoded CLI major survived two majors before this suite
 # first ran in CI — and the Node pins rot worse than the major did: a raised
-# node_floor turns the "compatible agent" stub below into a below-floor one,
-# so every default-path test starts down the bootstrap branch it was written
-# to skip. An unreadable pin is a failure, not a default: an empty value would
-# stub `v` as the agent's version and every assertion after it would be
-# vacuous.
+# floor turns the "compatible agent" stub below into a below-floor one, so
+# every default-path test starts down the bootstrap branch it was written to
+# skip. The default path runs the hook at its own plugin major, which reads
+# node_floor_before_32 below 32. One test spells CLI 40's floor, 22.12.0, since
+# it never moves, and says why where it does. An unreadable pin is a failure,
+# not a default: an empty value would stub `v` as the agent's version and
+# every assertion after it would be vacuous.
 read_hook_pin() {
   local value
   value="$(sed -n "s/^$1=\"\([^\"]*\)\"\$/\1/p" "$PWD/hooks/command")"
@@ -389,20 +391,19 @@ setup() {
   # the walks that refute a fetch (token_left_to_secret_store).
   export FJALL_API_KEY="fjall_dk_bats"
 
-  # The hook bootstraps Node only when the agent's node is below node_floor;
+  # The hook bootstraps Node only when the plugin refuses the agent's node;
   # report a compatible node so the default path skips the curl/verify/extract
   # bootstrap. The Node-bootstrap tests drain-and-replace this with a
   # below-floor stub.
   #
   # The version reported is the one the hook itself installs, which the
-  # ci-plugin parity test proves clears node_floor — so "compatible" here is a
+  # ci-plugin parity test proves is inside the wrapper's range — so "compatible" here is a
   # fact about the hook rather than a second literal to keep in step with it.
   # Plain assignments, deliberately: `export X="$(cmd)"` and `local X="$(cmd)"`
   # take the BUILTIN's exit status, so the reader's refusal would be swallowed
   # and setup would carry on with an empty pin. setup() and the test body share
   # a shell, so there is nothing to export for.
   HOOK_NODE_VERSION="$(read_hook_pin node_version)"
-  HOOK_NODE_FLOOR="$(read_hook_pin node_floor)"
 
   # With no cli-version set, the hook defaults to fjall_cli_default_major
   # (design § 5.2 version tie), so the default install the npm stub answers
@@ -1983,8 +1984,9 @@ KEPT"
   refute_output --partial "cli received:"
 }
 
-# L3 (design § 5.2) — when the agent's node is below node_floor the hook
-# bootstraps a pinned build, verified against its SHA-256 before extraction,
+# L3 (design § 5.2) — when the plugin refuses the agent's node, which below
+# plugin major 32 means below node_floor_before_32, the hook bootstraps a
+# pinned build, verified against its SHA-256 before extraction,
 # and prepends it to PATH: the install then runs the bootstrapped npm, not the
 # agent's.
 @test "bootstraps a pinned, SHA-verified Node when the agent node is too old" {
@@ -2066,27 +2068,109 @@ KEPT"
   unstub tar
   assert_success
   assert_output --partial "Bootstrapping Node ${HOOK_NODE_VERSION}"
-  assert_output --partial "agent node: 22.3.0"
+  assert_output --partial "the agent has Node 22.3.0"
   assert_line "bootstrapped npm ran: install -g --ignore-scripts fjall@${FJALL_CLI_DEFAULT_MAJOR}"
   assert_line "cli received: ci run deploy my-app --non-interactive"
 }
 
-# The other direction: an agent exactly AT the floor is compatible and is not
+# The other direction: an agent exactly AT a floor is compatible and is not
 # sent through a 50 MB download. The curl plan is a tripwire — a gate that
-# bootstraps here aborts on it rather than reaching the network.
-@test "does not bootstrap when the agent node is exactly at the floor" {
+# bootstraps here aborts on it rather than reaching the network. $1 is the
+# plugin major the hook is stamped at, $2 the agent's node.
+assert_agent_node_kept() {
+  local hook
+  hook="$(hook_stamped_at_plugin_major "$1")"
   node --version > /dev/null
   unstub node
-  stub node "--version : echo 'v${HOOK_NODE_FLOOR}'"
+  stub node "--version : echo 'v$2'"
   stub curl ":: echo 'curl ran'; exit 1"
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "${hook}"
+
+  assert_success
+  refute_output --partial "Bootstrapping Node"
+  assert_line "cli received: ci run deploy my-app --non-interactive"
+}
+
+# Below plugin major 32 the hook installs CLI 40, whose floor npm serves as
+# 22.12.0 and never moves, so this one is a literal: reading the pin would let
+# a raised pin pass.
+@test "does not bootstrap when the agent node is exactly at the floor" {
+  assert_agent_node_kept 31 22.12.0
+}
+
+@test "does not bootstrap at plugin major 32 when the agent node is exactly at the Node 22 floor" {
+  assert_agent_node_kept 32 "$(read_hook_pin node_floor)"
+}
+
+@test "does not bootstrap at plugin major 32 when the agent node is exactly at the next line's floor" {
+  assert_agent_node_kept 32 "$(read_hook_pin node_floor_next)"
+}
+
+# Each is the last release of its line that bundles OpenSSL 3.0 (FJL-5974), and
+# each clears the floor the hook reads below plugin major 32. On Darwin the hook
+# refuses before any download, so one run a version is cheap.
+@test "from plugin major 32 an agent node on OpenSSL 3.0 is refused" {
+  local hook version floor next
+  hook="$(hook_stamped_at_plugin_major 32)"
+  floor="$(read_hook_pin node_floor)"
+  next="$(read_hook_pin node_floor_next)"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  node --version > /dev/null
+
+  for version in 22.19.0 23.11.1 24.4.1; do
+    unstub node
+    stub node "--version : echo 'v${version}'"
+    stub uname "-s : echo 'Darwin'"
+
+    run "${hook}"
+
+    unstub uname
+    assert_failure
+    assert_output --partial "the agent has Node ${version} and this plugin needs ${floor} or later on ${floor%%.*}, or ${next} or later"
+  done
+}
+
+# A node that can't report its version reads as none, and the step says so
+# rather than naming a version the agent doesn't have.
+@test "an agent whose node reports no version is told it has no Node it can run" {
+  node --version > /dev/null
+  unstub node
+  stub node "--version : exit 1"
+  stub uname "-s : echo 'Darwin'"
 
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
 
   run "$PWD/hooks/command"
 
-  assert_success
-  refute_output --partial "Bootstrapping Node"
-  assert_line "cli received: ci run deploy my-app --non-interactive"
+  unstub uname
+  assert_failure
+  assert_output --partial "the agent has no Node it can run and this plugin needs"
+  refute_output --partial "0.0.0"
+}
+
+# A sort that can't order versions stops the step with its own status and a
+# line that names the cure, never a version check that silently passed.
+@test "a sort that can't compare versions stops the step and says why" {
+  local hook
+  hook="$(hook_stamped_at_plugin_major 32)"
+  node --version > /dev/null
+  unstub node
+  stub node "--version : echo 'v22.19.0'"
+  stub sort "-V : exit 2"
+  stub curl ":: echo 'curl ran'; exit 1"
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "${hook}"
+
+  unstub sort
+  assert_failure 2
+  assert_output --partial "Error: sort -V couldn't compare the agent's Node"
+  refute_output --partial "curl ran"
+  refute_output --partial "cli received:"
 }
 
 # The pinned builds are Linux tarballs. A below-floor agent on any other OS is
@@ -2106,7 +2190,7 @@ KEPT"
 
   unstub uname
   assert_failure
-  assert_output --partial "agent node 22.3.0 is below ${HOOK_NODE_FLOOR}"
+  assert_output --partial "the agent has Node 22.3.0 and this plugin needs"
   assert_output --partial "this agent runs Darwin"
   refute_output --partial "Bootstrapping Node"
   refute_output --partial "ci run"
