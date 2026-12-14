@@ -1040,10 +1040,13 @@ teardown() {
 # The CLI withholds a deploy until its destructive changes are consented, and
 # withholds a rerun whose digest no longer matches its ticket, so a rerun
 # with consents can exit 4 too. Below plugin major 32 either names the
-# consenting properties. The word it records and the warning it posts depend
-# on the stamped plugin major and, from 32, on the CLI's withheld record,
-# which the cases below pin.
+# consenting properties, so these 2 run on a hook stamped at 31, since the
+# real hook ships at 32 or later. The word it records and the warning it
+# posts depend on the stamped plugin major and, from 32, on the CLI's withheld
+# record, which the cases below pin.
 @test "exit 4 on a consented rerun propagates and names the properties that consent" {
+  local hook
+  hook="$(hook_stamped_at_plugin_major 31)"
   fjall --version >/dev/null
   fjall drain-remaining-plan-line >/dev/null
   unstub fjall
@@ -1059,7 +1062,7 @@ teardown() {
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE_0="Queue=recreate"
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_DESTRUCTION_CONSENT_DIGEST="stale"
 
-  run "$PWD/hooks/command"
+  run "${hook}"
 
   unstub buildkite-agent
   assert_failure 4
@@ -1067,6 +1070,8 @@ teardown() {
 }
 
 @test "exit 4 on a tier deploy names the tier in the consent annotation" {
+  local hook
+  hook="$(hook_stamped_at_plugin_major 31)"
   fjall --version >/dev/null
   fjall drain-remaining-plan-line >/dev/null
   unstub fjall
@@ -1082,7 +1087,7 @@ teardown() {
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE_0="Vault=recreate"
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_DESTRUCTION_CONSENT_DIGEST="stale"
 
-  run "$PWD/hooks/command"
+  run "${hook}"
 
   unstub buildkite-agent
   assert_failure 4
@@ -1143,6 +1148,28 @@ teardown() {
     "annotate --style warning * : echo \"annotation: \$4\""
 
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "${hook}"
+
+  unstub buildkite-agent
+  assert_failure 4
+  assert_line "annotation: Fjall stopped the deploy of **my-app** at its destruction consent. The step log says why, and what applied before the stop, if anything did. Deploy again with \`remediate\` listing each \`<name>=<verb>\` its rerun hint names and \`destruction-consent-digest\` set to the ticket's \`ticket digest:\` value."
+}
+
+# A rerun that carries its consents and a stale digest is withheld again, and
+# from 32 its record decides the warning just as a first deploy's does.
+@test "a consented rerun withheld again names the properties that consent at plugin major 32" {
+  local hook
+  hook="$(hook_stamped_at_plugin_major 32)"
+  stub_withheld_cli "ci run deploy my-app --non-interactive --remediate Queue=recreate --destruction-consent-digest stale" "fjall-withheld v1 destruction-pending rerun"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result withheld : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "annotate --style warning * : echo \"annotation: \$4\""
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE_0="Queue=recreate"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_DESTRUCTION_CONSENT_DIGEST="stale"
 
   run "${hook}"
 
