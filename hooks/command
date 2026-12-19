@@ -63,9 +63,9 @@ node_floor_before_32="22.12.0"
 # `npm run pin:node` in the fjall repository: it stamps both per-arch digests
 # from https://nodejs.org/dist/v<version>/SHASUMS256.txt, and its test holds
 # them to the pins it writes beside the plugin.
-node_version="24.22.3"
-node_sha256_x64="4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb"
-node_sha256_arm64="6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c"
+node_version="24.24.0"
+node_sha256_x64="e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17"
+node_sha256_arm64="1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31"
 
 # Read plugin configuration. Every variable the hook sets for itself has a
 # lower-case name, where a job's own are upper-case by convention, so each
