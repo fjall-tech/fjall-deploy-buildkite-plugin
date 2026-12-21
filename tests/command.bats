@@ -739,6 +739,16 @@ teardown() {
   assert_line "cli received: ci run destroy my-app --non-interactive --force"
 }
 
+@test "Deploys with force-untracked, which ci run takes as --force-untracked" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_FORCE_UNTRACKED="true"
+
+  run "$PWD/hooks/command"
+
+  assert_success
+  assert_line "cli received: ci run deploy my-app --non-interactive --force-untracked"
+}
+
 @test "Build command routes through ci run" {
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND="build"
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
@@ -983,6 +993,47 @@ teardown() {
 
   run "$PWD/hooks/command"
 
+  assert_failure 5
+}
+
+# Exit 5 is the CLI's DEPLOYED_UNTRACKED_EXIT_CODE: the deploy went ahead with
+# no release fjall.io recorded. It records its own word, and still fails.
+@test "exit 5 from a deploy records untracked, and the step still fails" {
+  fjall --version >/dev/null
+  fjall drain-remaining-plan-line >/dev/null
+  unstub fjall
+  stub fjall \
+    "--version : echo 'fjall/0.88.3'" \
+    "ci run deploy my-app --non-interactive : exit 5"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result untracked : true" \
+    "meta-data set fjall-deploy:duration * : true"
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "$PWD/hooks/command"
+
+  unstub buildkite-agent
+  assert_failure 5
+}
+
+@test "exit 5 from a destroy records failure, since only a deploy goes ahead untracked" {
+  fjall --version >/dev/null
+  fjall drain-remaining-plan-line >/dev/null
+  unstub fjall
+  stub fjall \
+    "--version : echo 'fjall/0.88.3'" \
+    "ci run destroy my-app --non-interactive : exit 5"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result failure : true" \
+    "meta-data set fjall-deploy:duration * : true"
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND="destroy"
+
+  run "$PWD/hooks/command"
+
+  unstub buildkite-agent
   assert_failure 5
 }
 

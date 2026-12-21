@@ -94,6 +94,7 @@ consent_digest="${BUILDKITE_PLUGIN_FJALL_DEPLOY_DESTRUCTION_CONSENT_DIGEST:-}"
 cli_version="${BUILDKITE_PLUGIN_FJALL_DEPLOY_CLI_VERSION:-${fjall_cli_default_major}}"
 working_dir="${BUILDKITE_PLUGIN_FJALL_DEPLOY_WORKING_DIRECTORY:-.}"
 force="${BUILDKITE_PLUGIN_FJALL_DEPLOY_FORCE-false}"
+force_untracked="${BUILDKITE_PLUGIN_FJALL_DEPLOY_FORCE_UNTRACKED-false}"
 build_record="${BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_RECORD-true}"
 
 # Every property is checked here, before anything is fetched, installed or
@@ -131,6 +132,7 @@ require_boolean plan "${plan}"
 require_boolean require-approval "${require_approval}"
 require_boolean auto-approve "${auto_approve}"
 require_boolean force "${force}"
+require_boolean force-untracked "${force_untracked}"
 require_boolean build-record "${build_record}"
 
 # A string property the pipeline wrote but left empty is refused too, and
@@ -392,6 +394,7 @@ if [ -n "${tier_noun}" ]; then
   if [ "${cmd}" = "destroy" ] && [ -n "${BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE_0:-}" ]; then incompatible+=("remediate"); fi
   if [ "${cmd}" = "destroy" ] && [ -n "${consent_digest}" ]; then incompatible+=("destruction-consent-digest"); fi
   if [ "${supersede}" = "true" ]; then incompatible+=("supersede"); fi
+  if [ "${force_untracked}" = "true" ]; then incompatible+=("force-untracked"); fi
   if [ "${#incompatible[@]}" -gt 0 ]; then
     echo "^^^ +++"
     echo "Error: these properties are not valid with tier target '${target}': ${incompatible[*]}. Tier deploys accept only force, verbose, remediate, destruction-consent-digest and no-cascade (organisation only), and tier destroys only force, verbose and no-cascade."
@@ -479,6 +482,10 @@ else
 
   if [ "${force}" = "true" ]; then
     args+=(--force)
+  fi
+
+  if [ "${force_untracked}" = "true" ]; then
+    args+=(--force-untracked)
   fi
 
   if [ "${verbose}" = "true" ]; then
@@ -1175,6 +1182,12 @@ if [ "${exit_code}" -eq 0 ]; then
   result="success"
 elif [ "${exit_code}" -eq 2 ]; then
   result="plan-pending"
+# Exit 5 is DEPLOYED_UNTRACKED_EXIT_CODE: the deploy went ahead, but fjall.io
+# recorded no release for it. It still fails the step, and a later marked
+# build holds on it as on any word but success. ciPluginParity check 10 holds
+# this arm to the CLI's constant.
+elif [ "${cmd}" = "deploy" ] && [ "${exit_code}" -eq 5 ]; then
+  result="untracked"
 else
   result="failure"
 fi
