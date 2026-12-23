@@ -72,7 +72,7 @@ configuration:
       description: "Deploy only, and required with remediate. The ticket digest: value the withheld deploy printed, so the consents apply only while its destructive changes are unchanged"
     cli-version:
       type: string
-      default: "41"
+      default: "42"
     working-directory:
       type: string
       default: "."
