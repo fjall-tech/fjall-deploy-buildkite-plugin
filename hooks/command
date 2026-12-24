@@ -36,14 +36,14 @@ export -n FJALL_API_KEY
 # minors/patches but never silently crosses into the next. Kept in lockstep with
 # both manifests' `cli-version` default and CI_RUN_INPUT_VOCABULARY's
 # COMPATIBLE_CLI_MAJOR by the ci-plugin parity test.
-fjall_cli_default_major="42"
+fjall_cli_default_major="43"
 
 # The plugin major this copy of the hook ships on. Every fjall main push that
 # changes the plugin republishes it on the current major's line, so a change to
 # the plugin's contract tests this rather than landing at the mint that moves
 # the major. scripts/sync-ci-plugin-major.mjs stamps it with the major, and the
 # ci-plugin parity test ties it to the scaffold's FJALL_DEPLOY_PLUGIN_MAJOR.
-fjall_plugin_major="33"
+fjall_plugin_major="34"
 
 # The `fjall` wrapper's declared `engines.node`, `^<node_floor> ||
 # >=<node_floor_next>`, whose releases bundle OpenSSL 3.5 (FJL-5974). From
