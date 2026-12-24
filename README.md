@@ -366,13 +366,13 @@ An agent that cloned the plugin before the hold shipped runs a hook that never h
 
 One plugin runs every kind of deploy, and its properties choose which. Each row links to a worked example.
 
-| Deploy                                                   | Properties                                           | What it does                                                                                                                               | In a fresh checkout                                                                |
-| -------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| [Full](#quick-start)                                     | Leave `mode` out, or `mode: full`                    | Deploys the app's stacks, and builds and rolls the checkout's images                                                                       | Runs                                                                               |
-| [Infrastructure only](#infrastructure-only)              | `mode: infra-only`                                   | Deploys the app's stacks, and builds and rolls the checkout's images only when the Compute stack deploys                                   | Runs, unless a static site or OpenNext app has no built output                     |
-| [Code only](#code-only)                                  | `mode: deploy-only`                                  | Builds and rolls what the assembly in `fjall/<app>/cdk.out` declares, with no template change                                              | Refused, unless a deploy earlier in the same checkout wrote the assembly           |
-| [An image already built](#roll-back-to-a-previous-image) | `image-tag`                                          | Rolls the app's services and container image functions to images already in the app's ECR repository, with no build and no template change | Runs, unless the roll reaches a container image function, which needs the assembly |
-| [One service](#deploy-specific-service)                  | `service`, beside `image-tag` or `mode: deploy-only` | Narrows an `image-tag` roll or a code only deploy to that service                                                                          | As the row it narrows                                                              |
+| Deploy                                                   | Properties                                           | What it does                                                                                                                               | In a fresh checkout                                                                                                                                                          |
+| -------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Full](#quick-start)                                     | Leave `mode` out, or `mode: full`                    | Deploys the app's stacks, and builds and rolls the checkout's images                                                                       | Runs                                                                                                                                                                         |
+| [Infrastructure only](#infrastructure-only)              | `mode: infra-only`                                   | Deploys the app's stacks, and builds and rolls the checkout's images only when the Compute stack deploys                                   | Runs, unless a static site or OpenNext app has no built output                                                                                                               |
+| [Code only](#code-only)                                  | `mode: deploy-only`                                  | Builds and rolls what the assembly in `fjall/<app>/cdk.out` declares, with no template change                                              | From fjall 43, runs when nothing but code has changed since the last full deploy. Through fjall 42, refused, unless a deploy earlier in the same checkout wrote the assembly |
+| [An image already built](#roll-back-to-a-previous-image) | `image-tag`                                          | Rolls the app's services and container image functions to images already in the app's ECR repository, with no build and no template change | Runs, unless the roll reaches a container image function, which needs the assembly                                                                                           |
+| [One service](#deploy-specific-service)                  | `service`, beside `image-tag` or `mode: deploy-only` | Narrows an `image-tag` roll or a code only deploy to that service                                                                          | As the row it narrows                                                                                                                                                        |
 
 Leave `mode` out when you set `image-tag`. The roll takes precedence over any `mode`, so `mode: infra-only` beside it deploys no infrastructure.
 
@@ -390,7 +390,7 @@ steps:
           mode: infra-only
 ```
 
-To release the code after the infrastructure, follow that step with a full deploy of the same commit. The infrastructure step has already deployed its template changes, so the full deploy builds and rolls the code. A code only step can't take its place, since its checkout holds no assembly unless a deploy in that checkout wrote it (Code Only, below).
+To release the code after the infrastructure, follow that step with a full deploy of the same commit. The infrastructure step has already deployed its template changes, so the full deploy builds and rolls the code. From fjall 43 a code only step can take its place, unless the release brings a database migration ([Code Only](#code-only)). Through fjall 42 it can't, since its checkout holds no assembly unless a deploy in that checkout wrote it.
 
 ```yaml
 steps:
@@ -414,7 +414,30 @@ The block step can't hold the code back when the Compute stack has changed, or w
 
 ### Code Only
 
-A code-only deploy (`mode: deploy-only`) builds and rolls only what the assembly a full deploy writes to `fjall/<app>/cdk.out` declares, so it needs that assembly in the step's checkout. `cdk.out` is not committed, and a step on another agent, an `infra-only` one included, leaves none behind, so a plugin step's checkout holds it only where a deploy in that checkout wrote it. Where it has none, a `mode: deploy-only` step is refused (through CLI 39.0.8 it rolled nothing and exited 0; an app with capacity-identity pins was refused instead). To ship code without a full deploy, roll an image already built with `image-tag`, which rolls the services the app's Compute stack exports with no assembly (an app with a container-image function in the roll needs the assembly for that too, so deploy such an app in full):
+Builds the app's images and rolls its services and container image functions to them. It changes no template and runs no database migration.
+
+```yaml
+steps:
+  - label: ":package: Code"
+    plugins:
+      - fjall-tech/fjall-deploy#v33:
+          target: my-app
+          deploy-target: production-use1
+          mode: deploy-only
+```
+
+It rolls what the assembly in `fjall/<app>/cdk.out` declares. `cdk.out` is not committed, so a step's checkout holds one only where a deploy in that checkout wrote it, and a code only step there rolls from it and compares nothing. Where there is none, from fjall 43 the deploy synthesises its own, compares every stack with the one CloudFormation holds, and refuses before it builds an image in either of these cases.
+
+- **A stack differs, or Fjall can't read it.** Run a full deploy.
+- **A service may bring a database migration.** That is a service with a deploy hook, with a container built from the app that another container waits for, or with a task definition Fjall can't read, such as one with a condition in it. Run a full deploy, which runs the migration. Fjall can tell there is no new one, and goes ahead, when it can read the task definitions of the service and its migration, the service connects to 1 relational database, 1 ClickHouse database or 1 of each, each declares `migrations:` with no `versionResolver`, the service doesn't set `schemaGate: false`, and the app's last full deploy ran on `@fjall/components-infrastructure` 43 or later. Any other service like that always needs a full deploy.
+
+It compares with the last full deploy, not with the database itself. So after you restore a database to an earlier point, run a full deploy before a code only one.
+
+An app that puts something into its templates that changes on every commit, such as the commit's SHA, always differs. For such an app, build the image first and roll it with `image-tag`, which compares nothing.
+
+The comparison reads what a full deploy's plan reads, so the step's AWS role needs the access a plan uses as well as the image push and the roll.
+
+Through fjall 42, a code only step with no assembly is refused. There, to ship code without a full deploy, roll an image already built with `image-tag`, which rolls the services the app's Compute stack exports with no assembly. An app with a container image function in the roll needs the assembly for that too, so deploy such an app in full.
 
 ```yaml
 steps:
@@ -441,7 +464,7 @@ steps:
 
 ### Deploy Specific Service
 
-`service` narrows an `image-tag` roll, or a code-only deploy, to one service. From fjall 40 it selects the service by its whole name, ignoring case, so `service: worker` rolls `worker`, never `scan-worker`, and a name that matches no service is refused, listing the services there are. Fjall 39 also selects every service whose name ends with the name given, so with it `service: worker` rolls `scan-worker` too. A code-only deploy needs the assembly a full deploy wrote in the step's checkout (Code Only, above):
+`service` narrows an `image-tag` roll, or a code-only deploy, to one service. From fjall 40 it selects the service by its whole name, ignoring case, so `service: worker` rolls `worker`, never `scan-worker`, and a name that matches no service is refused, listing the services there are. Fjall 39 also selects every service whose name ends with the name given, so with it `service: worker` rolls `scan-worker` too. Through fjall 42 a code only deploy needs the assembly a deploy wrote in the step's checkout ([Code Only](#code-only)), so there roll an image already built.
 
 ```yaml
 steps:
