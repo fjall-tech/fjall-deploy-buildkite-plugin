@@ -14,7 +14,7 @@ A tier `target` (`organisation`, `platform`, or `account`) runs the tier's own c
 steps:
   - label: ":rocket: Deploy"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
 ```
@@ -83,7 +83,7 @@ runs longer than an hour fails part-way on this path too.
 steps:
   - label: ":rocket: Deploy"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
 ```
@@ -101,7 +101,7 @@ steps:
     plugins:
       - aws-assume-role-with-web-identity#v1.0.0:
           role-arn: arn:aws:iam::123456789012:role/deploy
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
 ```
@@ -122,7 +122,7 @@ steps:
       AWS_SECRET_ACCESS_KEY: "${AWS_SECRET_ACCESS_KEY}"
       AWS_REGION: "us-east-1"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
 ```
@@ -155,7 +155,7 @@ example) fails when they expire.
 | `build-secrets`              | no       | —        | Build secret refs, a list of `id=ID,ssm=PATH` (or `env=VAR`) strings                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `remediate`                  | no       | —        | Deploy only. A consent to each destructive change a withheld deploy names, a list of `<name>=<verb>` strings copied from the `--remediate` flags of its rerun hint. See [Outputs](#outputs)                                                                                                                                                                                                                                                                                                                                                          |
 | `destruction-consent-digest` | no       | —        | Deploy only, and required with `remediate`. The `ticket digest:` value the withheld deploy printed, so the consents apply only while its destructive changes are unchanged                                                                                                                                                                                                                                                                                                                                                                           |
-| `cli-version`                | no       | `43`     | Pin the `fjall` CLI version. Defaults to this plugin's compatible major (floats across `43`.x, never crossing into the next major); `auto` derives the major from the app's pinned `@fjall/components-infrastructure`; `latest` installs the release npm's `latest` tag names                                                                                                                                                                                                                                                                        |
+| `cli-version`                | no       | `44`     | Pin the `fjall` CLI version. Defaults to this plugin's compatible major (floats across `44`.x, never crossing into the next major); `auto` derives the major from the app's pinned `@fjall/components-infrastructure`; `latest` installs the release npm's `latest` tag names                                                                                                                                                                                                                                                                        |
 | `working-directory`          | no       | `.`      | Folder that holds the project's `fjall/` folder, relative to the repository's checkout. `fjall` runs there                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `force`                      | no       | `false`  | Deploy: deploy every stack, including those with no detected changes (CloudFormation leaves an unchanged stack as it is). Destroy: bypass the busy-stack guard and destroy while the target's stacks are mid-operation. App destroys skip destruction confirmation in CI regardless; a tier destroy still needs force to pass its non-interactive confirmation                                                                                                                                                                                       |
 | `force-untracked`            | no       | `false`  | From fjall 42, deploy only, and never with a tier target. Deploy even when fjall.io can't record the release, and exit 0. The step's log still says the deploy went ahead untracked, as it starts and again at its end, so `fjall rollback` can't return to it. Without it, an untracked deploy of an app that builds a container image stops before its build, and any other untracked deploy exits 5 and fails the step. It passes only a tracked deploy policy fjall.io confirms is optional, never an organisation that requires tracked deploys |
@@ -255,7 +255,7 @@ Where a reader of the build shouldn't see what the builds used, set `build-recor
 steps:
   - label: ":rocket: Deploy"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
           build-record: false
@@ -281,7 +281,7 @@ steps:
     concurrency_group: "fjall-deploy-my-app"
     concurrency: 1
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
 ```
@@ -296,7 +296,7 @@ Set `supersede` when your pipeline creates a deploy build for each green commit 
 steps:
   - label: ":rocket: Deploy"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
           supersede:
@@ -384,7 +384,7 @@ Deploys the stacks that changed, or every stack with `force`, and builds and rol
 steps:
   - label: ":construction: Infra"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
           mode: infra-only
@@ -396,7 +396,7 @@ To release the code after the infrastructure, follow that step with a full deplo
 steps:
   - label: ":construction: Infra"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
           mode: infra-only
@@ -405,7 +405,7 @@ steps:
 
   - label: ":rocket: Release"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
 ```
@@ -420,7 +420,7 @@ Builds the app's images and rolls its services and container image functions to 
 steps:
   - label: ":package: Code"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
           mode: deploy-only
@@ -443,7 +443,7 @@ Through fjall 42, a code only step with no assembly is refused. There, to ship c
 steps:
   - label: ":package: Code"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
           image-tag: "app-sha-4f9c2ab0d1e3"
@@ -455,7 +455,7 @@ steps:
 steps:
   - label: ":fire: Destroy"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           command: destroy
           target: my-app
           deploy-target: production-use1
@@ -470,7 +470,7 @@ steps:
 steps:
   - label: ":whale: API"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
           service: api
@@ -485,7 +485,7 @@ A tier `target` routes to the noun-verb tier command. This runs `fjall org deplo
 steps:
   - label: ":earth_africa: Organisation"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: organisation
           no-cascade: true
 ```
@@ -500,7 +500,7 @@ The shared ending holds only where the services run the same image, because a ta
 steps:
   - label: ":rewind: Roll back"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
           image-tag: "api-sha-4f9c2ab0d1e3"
@@ -516,7 +516,7 @@ To pin an exact CLI release, put a version that `npm view fjall versions` lists 
 steps:
   - label: ":rocket: Deploy"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
           cli-version: "<exact version>"
@@ -528,7 +528,7 @@ steps:
 steps:
   - label: ":test_tube: Staging"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           environment: staging
 
@@ -538,7 +538,7 @@ steps:
 
   - label: ":rocket: Production"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           environment: production
 ```
@@ -579,7 +579,7 @@ steps:
     env:
       NPM_CONFIG_CACHE: "/var/cache/fjall-deploy-npm"
     plugins:
-      - fjall-tech/fjall-deploy#v34:
+      - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
 ```
@@ -590,7 +590,7 @@ Keep the path absolute and outside the checkout. A service with no `docker.conte
 
 Two pins interact, and they move together:
 
-- **The plugin ref** — `fjall-tech/fjall-deploy#v34` is a moving major tag, repointed at the latest 34.x release on each plugin republish; `#v34.0.0` pins an exact release for maximum determinism.
+- **The plugin ref** — `fjall-tech/fjall-deploy#v35` is a moving major tag, repointed at the latest 35.x release on each plugin republish; `#v35.0.0` pins an exact release for maximum determinism.
 - **`cli-version`** — the `fjall` CLI the plugin installs per run; it defaults to the plugin major's compatible CLI major.
 
 Upgrade majors deliberately. A new plugin major either defaults to a new CLI major, or changes the plugin's own contract on the same CLI major, as v30 did: read its entry under [Breaking changes](#breaking-changes) before moving the ref, and when the CLI major changes, move any explicit `cli-version` pin in the same change.
