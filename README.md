@@ -599,6 +599,14 @@ An agent that has cloned the moving major tag keeps that copy. It reaches a newe
 
 ## Breaking changes
 
+### v35.0.0
+
+v35 comes with fjall 44.0.0, and installs CLI 44 by default. Nothing else about how the plugin runs has changed since the last v34 release. A pipeline pinned to `#v34` with no `cli-version` keeps CLI 43 until its owner moves the pin. A pipeline that names the plugin with no version, or `#main`, moves to v35 the next time its agent clones the plugin fresh after v35 is published. A pipeline that sets `cli-version` to a major or an exact version keeps that CLI. On every plugin major, `latest` moves to 44 once npm's `latest` is 44.0.0, and `auto` follows the app's `@fjall/components-infrastructure`.
+
+Read the fjall 44.0.0 release note before you move, since 44.0.0 has breaking changes of its own. If the pipeline deploys an organisation, read that note's first section. A deploy that runs as Fjall's own role now uses your Fjall deploy token to sign in to each member account, so allow the token every account and environment the deploy covers. It no longer goes into an account connected for scans only.
+
+Rollback: first read the rollback lines in the fjall 44.0.0 release note, even if no deploy with 44.0.0 has finished. If you've connected an account to Fjall for scans only, turn off this organisation deploy before you pin `v34`, because 43.0.0 can deploy into that account. Then the pipeline's owner pins the previous major, `v34`, which installs CLI 43 by default. In the same change, they take out a `cli-version` of `44`, a 44 release or `latest`, which overrides the default. If the project's `@fjall/components-infrastructure` is on 44, they pin it to the latest 43.x release.
+
 ### v34.0.0
 
 v34 comes with fjall 43.0.0, and installs CLI 43 by default. Nothing else about how the plugin runs has changed since the last v33 release. A pipeline pinned to `#v33` with no `cli-version` keeps CLI 42 until its owner moves the pin. A pipeline that names the plugin with no version, or `#main`, moves to v34 the next time its agent clones the plugin fresh after v34 is published. A pipeline that sets `cli-version` to a major or an exact version keeps that CLI. On every plugin major, `latest` moves to 43 once npm's `latest` is 43.0.0, and `auto` follows the app's `@fjall/components-infrastructure`.
