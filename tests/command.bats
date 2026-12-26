@@ -706,6 +706,30 @@ teardown() {
   assert_line "cli received: ci run deploy my-app --non-interactive --build-arg A=1 --build-arg B=2 --build-secret id=x,ssm=/p"
 }
 
+# The CLI's double prints its own argv, so each value is looked for in the
+# hook's header line, whole, and the CLI is still handed every value.
+@test "the log's command shows a build arg's name, and no build arg value, build secret or approval token" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  local approved="planted-approval" flag="--approval-token"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_APPROVAL_TOKEN="${approved}"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS_0="REGISTRY=planted-arg"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS_1="planted-bare"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS_2="cGxhbnRlZA=="
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS_3="cGxhbnRlZA= "
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS_4="cGxhbnRlZA="
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS_5=$'cGxhbnRlZA=\n'
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_SECRETS_0="id=x,ssm=/planted-path"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_VERBOSE="true"
+
+  run "$PWD/hooks/command"
+
+  assert_success
+  assert_line "--- :rocket: fjall ci run deploy my-app --non-interactive ${flag} (approval token, not shown) --build-arg REGISTRY=(not shown) --build-arg (build arg 2, not shown) --build-arg (build arg 3, not shown) --build-arg (build arg 4, not shown) --build-arg (build arg 5, not shown) --build-arg (build arg 6, not shown) --build-secret (build secret 1, not shown) --verbose"
+  assert_line "cli received: ci run deploy my-app --non-interactive ${flag} ${approved} --build-arg REGISTRY=planted-arg --build-arg planted-bare --build-arg cGxhbnRlZA== --build-arg cGxhbnRlZA=  --build-arg cGxhbnRlZA= --build-arg cGxhbnRlZA="
+  # The last build arg's own line break splits the double's line in 2.
+  assert_line " --build-secret id=x,ssm=/planted-path --verbose"
+}
+
 @test "Deploys with each remediate consent, in order, and the consent digest" {
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_REMEDIATE_0="Queue=recreate"
@@ -737,6 +761,17 @@ teardown() {
 
   assert_success
   assert_line "cli received: ci run destroy my-app --non-interactive --force"
+}
+
+@test "Destroys with if-exists, which ci run takes as --if-exists" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND="destroy"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_IF_EXISTS="true"
+
+  run "$PWD/hooks/command"
+
+  assert_success
+  assert_line "cli received: ci run destroy my-app --non-interactive --if-exists"
 }
 
 @test "Deploys with force-untracked, which ci run takes as --force-untracked" {
@@ -3884,7 +3919,8 @@ assert_summary_files_removed() {
   unstub node
   assert_success
   assert_line "annotation body: SUMMARY_TABLE"
-  assert_line "Uploading the build record ${SUMMARY_RECORD_NAME} as an artifact. It holds build arg values, each Dockerfile's source and each step's log, unmasked, and anyone who can read this build can download it."
+  assert_line "Uploading the build record ${SUMMARY_RECORD_NAME} as an artifact. It holds build arg values, each Dockerfile's source and each step's log, unmasked, and anyone who can read this build can download it. To stop that, set build-record: false on the plugin. If it holds a password or token, replace that first, then delete the artifact."
+  assert_line "**Build record.** This job uploads \`${SUMMARY_RECORD_NAME}\` as an artifact. It holds build arg values, each Dockerfile's source and each step's log, unmasked, and anyone who can read this build can download it. To stop that, set \`build-record: false\` on the plugin. If it holds a password or token, replace that first, then delete the artifact."
   assert_line "uploaded from $(cat "$BATS_TEST_TMPDIR/record-dir")"
   assert_line "the record is there"
   assert_summary_files_removed
@@ -3905,7 +3941,8 @@ assert_summary_files_removed() {
   unstub buildkite-agent
   unstub node
   assert_success
-  assert_line "Uploading the build record ${SUMMARY_RECORD_NAME} as an artifact. It holds build arg values, each Dockerfile's source and each step's log, unmasked, and anyone who can read this build can download it."
+  assert_line "Uploading the build record ${SUMMARY_RECORD_NAME} as an artifact. It holds build arg values, each Dockerfile's source and each step's log, unmasked, and anyone who can read this build can download it. To stop that, set build-record: false on the plugin. If it holds a password or token, replace that first, then delete the artifact."
+  assert_line "**Build record.** This job uploads \`${SUMMARY_RECORD_NAME}\` as an artifact. It holds build arg values, each Dockerfile's source and each step's log, unmasked, and anyone who can read this build can download it. To stop that, set \`build-record: false\` on the plugin. If it holds a password or token, replace that first, then delete the artifact."
   assert_line "uploaded from $(cat "$BATS_TEST_TMPDIR/record-dir")"
   assert_line "the record is there"
   assert_summary_files_removed
@@ -4021,6 +4058,7 @@ assert_summary_files_removed() {
     assert_line "The build record is not uploaded, since its name is not one build-summary.mjs writes. The value given is not repeated here."
     refute_output --partial "${name}"
     refute_output --partial "Uploading the build record"
+    refute_output --partial "Build record."
     assert_summary_files_removed
   done
 }

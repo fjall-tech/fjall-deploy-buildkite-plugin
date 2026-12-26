@@ -95,6 +95,7 @@ cli_version="${BUILDKITE_PLUGIN_FJALL_DEPLOY_CLI_VERSION:-${fjall_cli_default_ma
 working_dir="${BUILDKITE_PLUGIN_FJALL_DEPLOY_WORKING_DIRECTORY:-.}"
 force="${BUILDKITE_PLUGIN_FJALL_DEPLOY_FORCE-false}"
 force_untracked="${BUILDKITE_PLUGIN_FJALL_DEPLOY_FORCE_UNTRACKED-false}"
+if_exists="${BUILDKITE_PLUGIN_FJALL_DEPLOY_IF_EXISTS-false}"
 build_record="${BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_RECORD-true}"
 
 # Every property is checked here, before anything is fetched, installed or
@@ -133,6 +134,7 @@ require_boolean require-approval "${require_approval}"
 require_boolean auto-approve "${auto_approve}"
 require_boolean force "${force}"
 require_boolean force-untracked "${force_untracked}"
+require_boolean if-exists "${if_exists}"
 require_boolean build-record "${build_record}"
 
 # A string property the pipeline wrote but left empty is refused too, and
@@ -395,6 +397,7 @@ if [ -n "${tier_noun}" ]; then
   if [ "${cmd}" = "destroy" ] && [ -n "${consent_digest}" ]; then incompatible+=("destruction-consent-digest"); fi
   if [ "${supersede}" = "true" ]; then incompatible+=("supersede"); fi
   if [ "${force_untracked}" = "true" ]; then incompatible+=("force-untracked"); fi
+  if [ "${if_exists}" = "true" ]; then incompatible+=("if-exists"); fi
   if [ "${#incompatible[@]}" -gt 0 ]; then
     echo "^^^ +++"
     echo "Error: these properties are not valid with tier target '${target}': ${incompatible[*]}. Tier deploys accept only force, verbose, remediate, destruction-consent-digest and no-cascade (organisation only), and tier destroys only force, verbose and no-cascade."
@@ -486,6 +489,10 @@ else
 
   if [ "${force_untracked}" = "true" ]; then
     args+=(--force-untracked)
+  fi
+
+  if [ "${if_exists}" = "true" ]; then
+    args+=(--if-exists)
   fi
 
   if [ "${verbose}" = "true" ]; then
@@ -997,8 +1004,39 @@ else
 fi
 echo "Installed $(install_step fjall --version)"
 
+# The command as the job log shows it, since anyone who can read the build can
+# read its log. What follows --approval-token, --build-arg or --build-secret is
+# not printed, but for a build arg's own name. A name is printed only when
+# neither `=` nor a blank follows its `=`, because a pasted token can end in `=`
+# with a blank or a line break after it. The argument before is compared as it
+# was given, so a value that spells one of those flags hides more, never less.
+# The GitHub Action has the same function.
+shown_command() {
+  local shown="fjall" before="" arg build_args=0 build_secrets=0
+  for arg in "$@"; do
+    case "${before}" in
+      --approval-token) shown+=" (approval token, not shown)" ;;
+      --build-arg)
+        build_args=$((build_args + 1))
+        if [[ "${arg}" =~ ^([A-Za-z_][A-Za-z0-9_]*)=[^=[:space:]] ]]; then
+          shown+=" ${BASH_REMATCH[1]}=(not shown)"
+        else
+          shown+=" (build arg ${build_args}, not shown)"
+        fi
+        ;;
+      --build-secret)
+        build_secrets=$((build_secrets + 1))
+        shown+=" (build secret ${build_secrets}, not shown)"
+        ;;
+      *) shown+=" ${arg}" ;;
+    esac
+    before="${arg}"
+  done
+  printf '%s\n' "${shown}"
+}
+
 # Run with timing; tee output so the approval token can be captured
-echo "--- :rocket: fjall ${args[*]}"
+echo "--- :rocket: $(shown_command "${args[@]}")"
 # The build summary keeps a build only when its context lies inside the
 # checkout, so it reads the builder from the job's own directory, which
 # `working-directory` moves the CLI away from.
@@ -1063,39 +1101,47 @@ report_build_summary() (
     echo "The build summary is not annotated, since buildkite-agent is not on this agent's PATH."
     return 0
   fi
+
+  # The module names the record it wrote. Only that name's one shape is
+  # uploaded, from the record directory, so the name can neither reach outside
+  # it nor pick another file.
+  record_name=""
+  if [ "${keep_record}" = "true" ]; then
+    while read -r line || [ -n "${line}" ]; do
+      case "${line}" in
+        record-name=*) record_name="${line#record-name=}" ;;
+      esac
+    done < "${outputs_file}"
+    record_name_pattern='^fjall-build-record-[0-9a-f]{8}\.dockerbuild$'
+    if [ -n "${record_name}" ] && ! [[ "${record_name}" =~ ${record_name_pattern} ]]; then
+      echo "The build record is not uploaded, since its name is not one build-summary.mjs writes. ${not_repeated}"
+      record_name=""
+    elif [ -n "${record_name}" ] && [ ! -f "${record_dir}/${record_name}" ]; then
+      echo "The build record is not uploaded, since build-summary.mjs named a record it did not write."
+      record_name=""
+    fi
+  fi
+
+  record_holds="It holds build arg values, each Dockerfile's source and each step's log, unmasked, and anyone who can read this build can download it."
+  record_cure="If it holds a password or token, replace that first, then delete the artifact."
+
   # Keyed by job, since Buildkite documents no variable that tells the jobs of
   # a matrix step apart, and a retry is a new job whose summary sits beside
   # the earlier attempt's.
   if [ -s "${summary_file}" ]; then
     if [ -n "${BUILDKITE_JOB_ID:-}" ]; then
+      if [ -n "${record_name}" ]; then
+        printf '\n**Build record.** This job uploads `%s` as an artifact. %s To stop that, set `build-record: false` on the plugin. %s\n' "${record_name}" "${record_holds}" "${record_cure}" >> "${summary_file}"
+      fi
       buildkite-agent annotate --style info --context "fjall-build-summary-${BUILDKITE_JOB_ID}" < "${summary_file}" || true
     else
       echo "The build summary is not annotated, since the job has no BUILDKITE_JOB_ID to name its annotation by."
     fi
   fi
 
-  # The module names the record it wrote. Only that name's one shape is
-  # uploaded, from the record directory, so the name can neither reach outside
-  # it nor pick another file.
-  if [ "${keep_record}" = "true" ]; then
-    record_name=""
-    while read -r line || [ -n "${line}" ]; do
-      case "${line}" in
-        record-name=*) record_name="${line#record-name=}" ;;
-      esac
-    done < "${outputs_file}"
-    if [ -z "${record_name}" ]; then
-      return 0
-    fi
-    record_name_pattern='^fjall-build-record-[0-9a-f]{8}\.dockerbuild$'
-    if ! [[ "${record_name}" =~ ${record_name_pattern} ]]; then
-      echo "The build record is not uploaded, since its name is not one build-summary.mjs writes. ${not_repeated}"
-    elif [ ! -f "${record_dir}/${record_name}" ]; then
-      echo "The build record is not uploaded, since build-summary.mjs named a record it did not write."
-    else
-      echo "Uploading the build record ${record_name} as an artifact. It holds build arg values, each Dockerfile's source and each step's log, unmasked, and anyone who can read this build can download it."
-      (cd -- "${record_dir}" && buildkite-agent artifact upload "${record_name}") || true
-    fi
+  if [ -n "${record_name}" ]; then
+    echo "Uploading the build record ${record_name} as an artifact. ${record_holds} To stop that, set build-record: false on the plugin. ${record_cure}"
+    (cd -- "${record_dir}" && buildkite-agent artifact upload "${record_name}") || true
   fi
 )
 

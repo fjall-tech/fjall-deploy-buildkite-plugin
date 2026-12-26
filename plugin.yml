@@ -83,6 +83,10 @@ configuration:
       type: boolean
       default: false
       description: "From fjall 42, deploy only, and never with a tier target. Deploy even when fjall.io can't record the release, and exit 0, with the step's log saying the deploy went ahead untracked. Without it, an untracked deploy of an app that builds a container image stops before its build, and any other untracked deploy exits 5. It passes only a tracked deploy policy fjall.io confirms is optional, never an organisation that requires tracked deploys"
+    if-exists:
+      type: boolean
+      default: false
+      description: "From fjall 44.1, destroy only, and never with a tier target. Say that the application may already be gone, as in a clean up job. A destroy that finds nothing then gives no warning, unless the application is in another Region your organisation uses or one of those Regions couldn't be read. From fjall 45, a destroy that finds nothing fails without it"
     build-record:
       type: boolean
       default: true
