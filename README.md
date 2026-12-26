@@ -6,18 +6,45 @@ This is a thin shim onto `fjall ci run` — it installs the CLI and delegates. T
 
 Two properties are the hook's own and never reach the CLI. The hook decides `supersede` before it installs the CLI (see [Skipping a superseded deploy](#skipping-a-superseded-deploy)), and reads `build-record` after the CLI ends (see [Build summary](#build-summary)).
 
-A tier `target` (`organisation`, `platform`, or `account`) runs the tier's own command, such as `fjall org deploy` or `fjall platform deploy`, and accepts only the flags that tier honours (`force`, `verbose`, for `organisation` `no-cascade`, and on a deploy `remediate` and `destruction-consent-digest`). From fjall 39.0.12, an `account` or `platform` destroy is refused, because it destroyed every stack in the organisation, and from fjall 40 it removes only that tier's stack. Any app property, or one only an app deploy reads, paired with a tier target is refused at the plugin boundary rather than silently dropped. A `platform` or `account` deploy takes the consent pair from fjall 41, and the fjall 40 this plugin installs by default refuses it there as an unknown option.
+A tier `target` (`organisation`, `platform`, or `account`) runs the tier's own command, such as `fjall org deploy` or `fjall platform deploy`, and accepts only the flags that tier honours (`force`, `verbose`, for `organisation` `no-cascade`, and on a deploy `remediate` and `destruction-consent-digest`). From fjall 39.0.12, an `account` or `platform` destroy is refused, because it destroyed every stack in the organisation, and from fjall 40 it removes only that tier's stack. Any app property, or one only an app deploy reads, paired with a tier target is refused at the plugin boundary rather than silently dropped. A `platform` or `account` deploy takes the consent pair from fjall 41, and fjall 40 refuses it there as an unknown option.
 
 ## Quick Start
+
+A Buildkite pipeline builds every branch unless you limit it. So the `if` line below runs the deploy only on the pipeline's default branch, and never for a pull request. If production deploys from another branch, make that branch the default in the pipeline's settings and leave the `if` line as it is.
+
+Check the default branch in the pipeline's settings before you rely on this. When the line doesn't match, Buildkite skips the step and the build can still pass, so nothing tells you that it didn't deploy. To check a build, open its deploy step and see that it ran, or run `fjall releases my-app`.
 
 ```yaml
 steps:
   - label: ":rocket: Deploy"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           target: my-app
           deploy-target: production-use1
 ```
+
+### Limit what can deploy
+
+The `if` line stops an honest mistake, and only in the deploy step. Any other step of the pipeline can still ask for the deploy token. So these 3 settings are the real guard.
+
+1. **Build only your production branch.** Set it in the pipeline's settings, under its branch filter.
+2. **Turn pull request builds and tag builds off.** Buildkite's docs say that pull request builds [ignore the pipeline's branch filter](https://buildkite.com/docs/pipelines/configure/workflows/branch-configuration), and that a [tag's build](https://buildkite.com/docs/pipelines/source-control/github) carries the tag's name as its branch. On GitHub, clear **Build when pull request is opened or updated** and **Build Tags** in the pipeline's GitHub settings.
+3. **Give the `FJALL_API_KEY` secret an [access policy](https://buildkite.com/docs/pipelines/security/secrets/buildkite-secrets/access-policies)** that names the pipeline and that branch, such as this one.
+
+```yaml
+- pipeline_slug: "my-pipeline"
+  build_branch: "main"
+```
+
+If your agents export the token from a hook instead, do that only on agents that run nothing but deploys.
+
+If this pipeline also runs your tests, give the deploy a pipeline of its own that builds only your production branch. Protect that branch, so that nothing merges into it until the tests pass and somebody has reviewed it.
+
+All of this goes by the branch name a build carries, and whoever creates a build chooses that name and its commit. So do these 2 things as well.
+
+- **Put the deploy pipeline in a [cluster](https://buildkite.com/docs/pipelines/security/clusters) of its own,** and keep the `FJALL_API_KEY` secret in that cluster. A pipeline in another cluster can't start a deploy or read the secret, unless you add a [rule](https://buildkite.com/docs/pipelines/security/clusters/rules) that lets it. Don't add one for a pipeline that builds other branches.
+- **Let only people you'd trust to deploy create builds** on the deploy pipeline.
 
 If the deploy step sets `timeout_in_minutes`, or your pipeline sets a default timeout, make it at least 650, the timeout `fjall ci setup` writes: from fjall 40, a deploy waits out each database engine upgrade, which AWS has held for up to three hours, and that covers two upgrades of the slowest engine with their stacks' deploys. A pipeline's or organisation's Maximum Command Step Timeout lowers a longer step timeout to itself. When a plan's upgrades could wait longer than the step's timeout (`BUILDKITE_TIMEOUT`), the plan warns before anything is upgraded (`database-engine-ci-job-limit`). A job stopped mid-upgrade leaves the upgrade running in RDS, and re-running the deploy waits for it and resumes.
 
@@ -33,9 +60,9 @@ Two credentials are involved: a Fjall deploy token (`FJALL_API_KEY`) and AWS cre
 
 ### Fjall API Key
 
-The CLI authenticates to Fjall via `FJALL_API_KEY` — an app-scoped `fjall_dk_` deploy token. A deploy token is minted only in a signed in browser session of an owner or admin. Mint one on **Settings → CI/CD Tokens** in the [Fjall dashboard](https://fjall.io), the page whose URL `fjall ci setup` prints. Or, with CLI 40.0.1 or later, run `fjall ci token create --app <app> --target <target> --print` at a terminal. You approve its request in your own browser session, because only the person whose Fjall credential opened a request can approve it. Then the command prints the token there for you to store. Tokens expire after at most 90 days. To rotate, mint a new one the same way and update the secret. Store the token as a [Buildkite secret](https://buildkite.com/docs/pipelines/security/secrets) named `FJALL_API_KEY`. If the environment does not already export `FJALL_API_KEY`, the plugin fetches it from the secret store via `buildkite-agent secret get FJALL_API_KEY`, so you need only store the secret — no `env:` wiring required. Exporting it as an environment variable still works and takes precedence. The plugin reads the secret with the agent's HTTP debug dump turned off, because that dump would write the token to the job log, and where GNU coreutils' `timeout` or `gtimeout` runs on the agent it stops a read that hasn't answered after 60 seconds. On an agent with neither, such as one whose `timeout` is BusyBox's, the read has no time limit and the step's log says so. A secret that can't be read, or that holds an empty value, stops the step before anything is installed.
+The CLI authenticates to Fjall via `FJALL_API_KEY` — an app-scoped `fjall_dk_` deploy token. A deploy token is minted only in a signed in browser session of an owner or admin. Mint one on **Settings → CI/CD Tokens** in the [Fjall dashboard](https://fjall.io), the page whose URL `fjall ci setup` prints. Or, with CLI 40.0.1 or later, run `fjall ci token create --app <app> --target <target> --print` at a terminal. You approve its request in your own browser session, because only the person whose Fjall credential opened a request can approve it. Then the command prints the token there for you to store. Tokens expire after at most 90 days. To rotate, mint a new one the same way and update the secret. Then revoke the old one with `fjall ci token revoke <id>`, because it goes on working until it expires. Store the token as a [Buildkite secret](https://buildkite.com/docs/pipelines/security/secrets) named `FJALL_API_KEY`. Every pipeline in the secret's cluster can read it unless an access policy limits it, so set one as [Limit what can deploy](#limit-what-can-deploy) says. If the environment does not already export `FJALL_API_KEY`, the plugin fetches it from the secret store via `buildkite-agent secret get FJALL_API_KEY`, so you need only store the secret — no `env:` wiring required. Exporting it as an environment variable still works and takes precedence. The plugin reads the secret with the agent's HTTP debug dump turned off, because that dump would write the token to the job log, and where GNU coreutils' `timeout` or `gtimeout` runs on the agent it stops a read that hasn't answered after 60 seconds. On an agent with neither, such as one whose `timeout` is BusyBox's, the read has no time limit and the step's log says so. A secret that can't be read, or that holds an empty value, stops the step before anything is installed.
 
-Either way the token is handed only to the `fjall` command: the Node bootstrap and the CLI's install, which runs no package's install scripts, never see it. The plugin leaves `FJALL_API_KEY` in the job's environment as it found it. A token the environment supplies is there for the hooks that run after the plugin, as it was for the hooks before it, however the run ends. A token the plugin fetches from the secret store is never exported, so no later hook sees it; a later hook that needs it can fetch it with `BUILDKITE_AGENT_DEBUG_HTTP=false buildkite-agent secret get FJALL_API_KEY`, which keeps the agent's debug dump from writing it to the job log.
+Either way the plugin hands the token only to the `fjall` command: the Node bootstrap and the CLI's install, which runs no package's install scripts, never see it. That command runs your project's own code, which can read the token, so deploy only code you've reviewed. The plugin leaves `FJALL_API_KEY` in the job's environment as it found it. A token the environment supplies is there for the hooks that run after the plugin, as it was for the hooks before it, however the run ends. A token the plugin fetches from the secret store is never exported, so no later hook sees it; a later hook that needs it can fetch it with `BUILDKITE_AGENT_DEBUG_HTTP=false buildkite-agent secret get FJALL_API_KEY`, which keeps the agent's debug dump from writing it to the job log.
 
 ### AWS Credentials
 
@@ -82,6 +109,7 @@ runs longer than an hour fails part-way on this path too.
 ```yaml
 steps:
   - label: ":rocket: Deploy"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           target: my-app
@@ -98,6 +126,7 @@ Use the [aws-assume-role-with-web-identity](https://github.com/buildkite-plugins
 ```yaml
 steps:
   - label: ":rocket: Deploy"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - aws-assume-role-with-web-identity#v1.0.0:
           role-arn: arn:aws:iam::123456789012:role/deploy
@@ -112,14 +141,13 @@ example) fails when the session expires.
 
 #### Option 3: Environment Variables
 
-Set credentials in your Buildkite agent environment or pipeline settings:
+Export `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` from an environment hook on agents that run nothing but deploys. Don't name them in the pipeline file or its settings, where people who can read a build could see their values.
 
 ```yaml
 steps:
   - label: ":rocket: Deploy"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     env:
-      AWS_ACCESS_KEY_ID: "${AWS_ACCESS_KEY_ID}"
-      AWS_SECRET_ACCESS_KEY: "${AWS_SECRET_ACCESS_KEY}"
       AWS_REGION: "us-east-1"
     plugins:
       - fjall-tech/fjall-deploy#v35:
@@ -193,7 +221,7 @@ The plugin records these as [build metadata](https://buildkite.com/docs/pipeline
 | `fjall-deploy:result-job`     | Set only with `supersede`, to the job's `BUILDKITE_JOB_ID`, just after `fjall-deploy:result`. A result beside a result job that is not the started job was left by an earlier attempt. When a deploy that succeeded cannot record its result or its result job, the hook fails the step, and a retry deploys the commit again and records its result                                                                                                                                                    |
 | `fjall-deploy:supersede-step` | Set only with `supersede`, before the check runs, to the build's `BUILDKITE_BUILD_ID` and the step's `BUILDKITE_STEP_ID` joined by `/`. A second step of the same build that sets `supersede`, or a step with parallelism, then fails before the check, deploying nothing ([Skipping a superseded deploy](#skipping-a-superseded-deploy))                                                                                                                                                               |
 | `fjall-deploy:duration`       | Command duration in seconds                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `fjall-deploy:approval-token` | Token from a plan run with pending changes; feed back via `approval-token`                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `fjall-deploy:approval-token` | Token from a plan run with pending changes; feed back via `approval-token` within 15 minutes                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `fjall-deploy:key-runway`     | Set only on an application target, to the notice's state, one of `pass`, `warn`, `expired`, `never`, `unknown` and `rejected`, or to `unread` when the plugin could not read the notice or make a place for it. A CLI that writes no notice records none, and a failed write records no state and changes nothing else                                                                                                                                                                                  |
 
 A `superseded` build records no duration. It posts a warning annotation that names the newer build. A held build records no duration either, and posts an error annotation ([Holding after a failed deploy](#holding-after-a-failed-deploy)).
@@ -254,6 +282,7 @@ Where a reader of the build shouldn't see what the builds used, set `build-recor
 ```yaml
 steps:
   - label: ":rocket: Deploy"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           target: my-app
@@ -278,6 +307,7 @@ Fjall serialises deployments that touch the same infrastructure (the deploy slot
 ```yaml
 steps:
   - label: ":rocket: Deploy"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     concurrency_group: "fjall-deploy-my-app"
     concurrency: 1
     plugins:
@@ -295,6 +325,7 @@ Set `supersede` when your pipeline creates a deploy build for each green commit 
 ```yaml
 steps:
   - label: ":rocket: Deploy"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           target: my-app
@@ -364,7 +395,7 @@ An agent that cloned the plugin before the hold shipped runs a hook that never h
 
 ## Examples
 
-One plugin runs every kind of deploy, and its properties choose which. Each row links to a worked example.
+One plugin runs every kind of deploy, and its properties choose which. Each row links to a worked example. Each example's `if` line runs it only on the pipeline's default branch, and the [Quick Start](#quick-start) says what to check first.
 
 | Deploy                                                   | Properties                                           | What it does                                                                                                                               | In a fresh checkout                                                                                                                                                          |
 | -------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -383,6 +414,7 @@ Deploys the stacks that changed, or every stack with `force`, and builds and rol
 ```yaml
 steps:
   - label: ":construction: Infra"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           target: my-app
@@ -395,6 +427,7 @@ To release the code after the infrastructure, follow that step with a full deplo
 ```yaml
 steps:
   - label: ":construction: Infra"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           target: my-app
@@ -402,8 +435,10 @@ steps:
           mode: infra-only
 
   - block: ":raised_hand: Release the code?"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
 
   - label: ":rocket: Release"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           target: my-app
@@ -419,6 +454,7 @@ Builds the app's images and rolls its services and container image functions to 
 ```yaml
 steps:
   - label: ":package: Code"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           target: my-app
@@ -442,6 +478,7 @@ Through fjall 42, a code only step with no assembly is refused. There, to ship c
 ```yaml
 steps:
   - label: ":package: Code"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           target: my-app
@@ -451,9 +488,16 @@ steps:
 
 ### Destroy
 
+This deletes the app from AWS. Give it a pipeline of its own that builds nothing on push, and start it by hand on the default branch. That pipeline can use the deploy token as well, so [limit it the same way](#limit-what-can-deploy). Put it in the deploy pipeline's cluster, add it to the secret's access policy with the same `build_branch`, and let only people you'd trust to deploy create its builds. The block step waits for somebody to agree before anything is deleted.
+
 ```yaml
+# Only in a pipeline a person starts, never one that builds on a push.
 steps:
+  - block: ":fire: Delete my-app from AWS?"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+
   - label: ":fire: Destroy"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           command: destroy
@@ -469,6 +513,7 @@ steps:
 ```yaml
 steps:
   - label: ":whale: API"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           target: my-app
@@ -484,6 +529,7 @@ A tier `target` routes to the noun-verb tier command. This runs `fjall org deplo
 ```yaml
 steps:
   - label: ":earth_africa: Organisation"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           target: organisation
@@ -496,9 +542,15 @@ steps:
 
 The shared ending holds only where the services run the same image, because a tag's ending comes from its image's digest. Where they run different images, the roll is refused and no service rolls. Roll each service in a step of its own instead, with `service` and its own tag (Deploy Specific Service, above).
 
+**Start the build on the pipeline's default branch.** From any other branch, Buildkite skips the roll back and the build can still pass, while the bad release stays live. Check that the step ran, since a skipped one has no log and rolled nothing.
+
+Keep this step out of the pipeline that deploys on push, or each push would roll back to the old image. Give it a pipeline of its own that builds nothing on push, limited the same way as the pipeline for a [Destroy](#destroy).
+
 ```yaml
+# Only in a pipeline a person starts, never one that builds on a push.
 steps:
   - label: ":rewind: Roll back"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           target: my-app
@@ -515,6 +567,7 @@ To pin an exact CLI release, put a version that `npm view fjall versions` lists 
 ```yaml
 steps:
   - label: ":rocket: Deploy"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           target: my-app
@@ -527,6 +580,7 @@ steps:
 ```yaml
 steps:
   - label: ":test_tube: Staging"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           target: my-app
@@ -535,13 +589,17 @@ steps:
   - wait
 
   - block: ":raised_hand: Deploy to Production?"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
 
   - label: ":rocket: Production"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     plugins:
       - fjall-tech/fjall-deploy#v35:
           target: my-app
           environment: production
 ```
+
+To deploy other branches to staging, change the staging step's line to `if: build.pull_request.id == null`, and add those branches to the pipeline's branch filter and to the secret's access policy. Keep pull request builds off. On GitHub, a branch with an open pull request then won't deploy to staging. Do it only if you'd trust everybody who can push to the repository as an administrator. A staging deploy runs that branch's own code beside the token. Fjall refuses a deploy outside a token's limits, but don't count on those limits to keep that code out of your other AWS accounts, production included.
 
 The production step builds what it deploys. `skip-build` would not reuse what staging built: it skips only a static-site or OpenNext build command, never a Docker build.
 
@@ -572,6 +630,7 @@ The hook installs `cli-version` with `npm install -g` on every run. npm's cache 
 ```yaml
 steps:
   - label: ":rocket: Deploy"
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null
     cache:
       name: fjall-deploy-npm
       paths:
@@ -590,7 +649,7 @@ Keep the path absolute and outside the checkout. A service with no `docker.conte
 
 Two pins interact, and they move together:
 
-- **The plugin ref** — `fjall-tech/fjall-deploy#v35` is a moving major tag, repointed at the latest 35.x release on each plugin republish; `#v35.0.0` pins an exact release for maximum determinism.
+- **The plugin ref** — `fjall-tech/fjall-deploy#v35` is a moving major tag, repointed at the latest 35.x release on each plugin republish; `#v35.0.0` pins an exact release, which keeps the plugin itself the same. The CLI it installs still moves within its major, so pin `cli-version` as well.
 - **`cli-version`** — the `fjall` CLI the plugin installs per run; it defaults to the plugin major's compatible CLI major.
 
 Upgrade majors deliberately. A new plugin major either defaults to a new CLI major, or changes the plugin's own contract on the same CLI major, as v30 did: read its entry under [Breaking changes](#breaking-changes) before moving the ref, and when the CLI major changes, move any explicit `cli-version` pin in the same change.
