@@ -1237,6 +1237,11 @@ elif [ "${exit_code}" -eq 2 ]; then
 # this arm to the CLI's constant.
 elif [ "${cmd}" = "deploy" ] && [ "${exit_code}" -eq 5 ]; then
   result="untracked"
+# Exit 6 is NOT_FULLY_DEPLOYED_EXIT_CODE: nothing failed, but an organisation
+# deploy left an account short. It still fails the step.
+# ciPluginParity check 11 holds this arm to the CLI's constant.
+elif [ "${cmd}" = "deploy" ] && [ "${exit_code}" -eq 6 ]; then
+  result="not-fully-deployed"
 else
   result="failure"
 fi

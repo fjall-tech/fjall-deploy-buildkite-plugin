@@ -1064,6 +1064,27 @@ teardown() {
   assert_failure 5
 }
 
+# Exit 6 is the CLI's NOT_FULLY_DEPLOYED_EXIT_CODE: nothing failed, but the
+# deploy left an account short.
+@test "exit 6 from a deploy records not-fully-deployed, and the step still fails" {
+  fjall --version >/dev/null
+  fjall drain-remaining-plan-line >/dev/null
+  unstub fjall
+  stub fjall \
+    "--version : echo 'fjall/0.88.3'" \
+    "org deploy --non-interactive : exit 6"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result not-fully-deployed : true" \
+    "meta-data set fjall-deploy:duration * : true"
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="organisation"
+
+  run "$PWD/hooks/command"
+
+  unstub buildkite-agent
+  assert_failure 6
+}
+
 @test "exit 5 from a destroy records failure, since only a deploy goes ahead untracked" {
   fjall --version >/dev/null
   fjall drain-remaining-plan-line >/dev/null
