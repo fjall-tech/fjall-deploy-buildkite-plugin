@@ -552,7 +552,7 @@ teardown() {
     unset "${env_name}"
 
     assert_failure
-    assert_output --partial "not valid with tier target 'account': ${property}. Tier deploys accept only force, verbose, remediate, destruction-consent-digest and no-cascade (organisation only), and tier destroys only force, verbose and no-cascade."
+    assert_output --partial "not valid with tier target 'account': ${property}. Tier deploys accept only force, verbose, remediate, destruction-consent-digest and no-cascade (organisation only), and tier destroys only force, verbose, if-exists and no-cascade."
     refute_output --partial "Installing fjall"
   done
 }
@@ -772,6 +772,18 @@ teardown() {
 
   assert_success
   assert_line "cli received: ci run destroy my-app --non-interactive --if-exists"
+}
+
+@test "a tier destroy passes if-exists to its own command" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND="destroy"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="platform"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_FORCE="true"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_IF_EXISTS="true"
+
+  run "$PWD/hooks/command"
+
+  assert_success
+  assert_line "cli received: platform destroy --non-interactive --force --if-exists"
 }
 
 @test "Deploys with force-untracked, which ci run takes as --force-untracked" {

@@ -86,7 +86,7 @@ configuration:
     if-exists:
       type: boolean
       default: false
-      description: "From fjall 44.1, destroy only, and never with a tier target. Say that the application may already be gone, as in a clean up job. A destroy that finds nothing then gives no warning, unless the application is in another Region your organisation uses or one of those Regions couldn't be read. From fjall 45, a destroy that finds nothing fails without it"
+      description: "Destroy only. An application takes it from fjall 44.1, and a tier target from fjall 45. Say that the target may already be gone, as in a clean up job. From fjall 45, a destroy that finds no stack fails without it, and still fails with it when a stack is in another Region your organisation uses or one of those Regions couldn't be read"
     build-record:
       type: boolean
       default: true

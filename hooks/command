@@ -369,8 +369,8 @@ fi
 
 if [ -n "${tier_noun}" ]; then
   # Tier path. The tier leaves honour only --force, --verbose,
-  # (organisation) --no-cascade and, on deploy, the consent pair below the
-  # branch — every app/deploy-only/approval-gate input is
+  # (organisation) --no-cascade, on destroy --if-exists and, on deploy, the
+  # consent pair below the branch — every app/deploy-only/approval-gate input is
   # rejected here rather than silently dropped, so a `plan: true` can never
   # become an unpreviewed tier mutation.
   if [ "${cmd}" != "deploy" ] && [ "${cmd}" != "destroy" ]; then
@@ -397,10 +397,10 @@ if [ -n "${tier_noun}" ]; then
   if [ "${cmd}" = "destroy" ] && [ -n "${consent_digest}" ]; then incompatible+=("destruction-consent-digest"); fi
   if [ "${supersede}" = "true" ]; then incompatible+=("supersede"); fi
   if [ "${force_untracked}" = "true" ]; then incompatible+=("force-untracked"); fi
-  if [ "${if_exists}" = "true" ]; then incompatible+=("if-exists"); fi
+  if [ "${cmd}" = "deploy" ] && [ "${if_exists}" = "true" ]; then incompatible+=("if-exists"); fi
   if [ "${#incompatible[@]}" -gt 0 ]; then
     echo "^^^ +++"
-    echo "Error: these properties are not valid with tier target '${target}': ${incompatible[*]}. Tier deploys accept only force, verbose, remediate, destruction-consent-digest and no-cascade (organisation only), and tier destroys only force, verbose and no-cascade."
+    echo "Error: these properties are not valid with tier target '${target}': ${incompatible[*]}. Tier deploys accept only force, verbose, remediate, destruction-consent-digest and no-cascade (organisation only), and tier destroys only force, verbose, if-exists and no-cascade."
     exit 1
   fi
 
@@ -419,6 +419,9 @@ if [ -n "${tier_noun}" ]; then
   fi
   if [ "${no_cascade}" = "true" ]; then
     args+=(--no-cascade)
+  fi
+  if [ "${if_exists}" = "true" ]; then
+    args+=(--if-exists)
   fi
 else
   # App path — thin shim onto `fjall ci run`; the CLI owns argv assembly and
