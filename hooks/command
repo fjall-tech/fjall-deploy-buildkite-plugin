@@ -96,7 +96,12 @@ working_dir="${BUILDKITE_PLUGIN_FJALL_DEPLOY_WORKING_DIRECTORY:-.}"
 force="${BUILDKITE_PLUGIN_FJALL_DEPLOY_FORCE-false}"
 force_untracked="${BUILDKITE_PLUGIN_FJALL_DEPLOY_FORCE_UNTRACKED-false}"
 if_exists="${BUILDKITE_PLUGIN_FJALL_DEPLOY_IF_EXISTS-false}"
-build_record="${BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_RECORD-true}"
+# Left out, build-record is off from plugin major 36 and on below it (FJL-6762).
+build_record_default="false"
+if [ "${fjall_plugin_major}" -lt 36 ]; then
+  build_record_default="true"
+fi
+build_record="${BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_RECORD-${build_record_default}}"
 
 # Every property is checked here, before anything is fetched, installed or
 # run. A refusal names the property and the rule, never the value: nothing has
@@ -357,11 +362,12 @@ case "${target}" in
   *) tier_noun="" ;;
 esac
 
-# A run keeps the build record only when it builds images. A destroy and a
-# tier target build none, so they keep none whatever `build-record` says,
-# rather than refuse it. It is on by default, and the GitHub Action is handed
-# a value the workflow set and its default alike. Keep in lockstep with the
-# GitHub Action's action.yml.
+# A run keeps the build record only when `build-record` is on and the run builds
+# images. A destroy and a tier target build none, so they keep none whatever it
+# says, rather than refuse it. Keep that in lockstep with the GitHub Action's
+# action.yml. From plugin major 36 the defaults differ on purpose (FJL-6762):
+# this plugin uploads the record, unmasked, where anyone who can read the build
+# can download it, and the Action leaves it on the runner.
 keep_record="false"
 if [ "${build_record}" = "true" ] && [ "${cmd}" != "destroy" ] && [ -z "${tier_noun}" ]; then
   keep_record="true"

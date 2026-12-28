@@ -89,8 +89,8 @@ configuration:
       description: "Destroy only. An application takes it from fjall 44.1, and a tier target from fjall 45. Say that the target may already be gone, as in a clean up job. From fjall 45, a destroy that finds no stack fails without it, and still fails with it when a stack is in another Region your organisation uses or one of those Regions couldn't be read"
     build-record:
       type: boolean
-      default: true
-      description: "Keep the builder's record of this run's images as a build artifact. It holds build arg values, each Dockerfile's source and each step's log, unmasked, which anyone who can read the build can download. On by default. A destroy and a tier target keep no record, since they build no image"
+      default: false
+      description: "Keep the builder's record of this run's images as a build artifact. It holds build arg values, each Dockerfile's source and each step's log, unmasked, which anyone who can read the build can download. Off by default from v36, and on by default from v30.0.4 to v35. A destroy and a tier target keep no record, since they build no image"
     supersede:
       type: object
       properties:

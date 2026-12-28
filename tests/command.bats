@@ -600,8 +600,8 @@ teardown() {
 
 # The properties are plugin.yml's, less the ones a tier target takes: the two
 # positionals, the flags a tier leaf honours, the two the hook consumes
-# itself, and build-record, which is on by default and keeps nothing where no
-# image is built. A property added to the manifest is therefore refused beside
+# itself, and build-record, which keeps nothing where no image is built, so a
+# step template with it on serves every target. A property added to the manifest is therefore refused beside
 # a tier target, or named here as one a tier honours. The refusal comes before
 # the install, so no run consumes a plan.
 @test "every application-only property is refused with a tier target, not dropped" {
@@ -2538,10 +2538,9 @@ assert_agent_node_kept() {
   done
 }
 
-# The other half: `false` reads as false, as a property left out does for
-# every one but build-record, which never reaches the CLI. So every boolean
-# property set to it deploys with none of the flags. A plan
-# answers one run, so each run puts them back first.
+# The other half: `false` reads as false, as a property left out does, apart from
+# build-record before plugin major 36. So every boolean property set to it deploys
+# with none of the flags. A plan answers one run, so each run puts them back first.
 @test "every boolean property reads false as false" {
   local properties property env_name
   properties="$(properties_of_type boolean)"
@@ -3724,16 +3723,23 @@ stub_cli_exiting() {
 
 # node as one run of the hook calls it, with the version check first and
 # then build-summary.mjs, given the argv the hook builds and $2 after it,
-# which runs $1. $2 is the record directory the hook hands the module by
-# default, and a test of a run that keeps no record passes it empty.
+# which runs $1. $2 is SUMMARY_RECORD_ARGS, the record directory the hook hands
+# the module, in a test of a run that keeps the record, and is left out in any
+# other. Left out, it turns build-record off, so the test holds on either side
+# of plugin major 36, where the property's own default changes. A test of that
+# default unsets the property after this and runs a stamped hook, whose plugin
+# directory it gives in SUMMARY_PLUGIN_DIR.
 # `bats-mock` matches each word exactly, and a lone * matches any one, so the
 # job's own directory is the only checkout this plan admits, and a
 # --record-dir the test does not expect is an argument too many.
 stub_summary_module() {
+  if [ -z "${2-}" ]; then
+    export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_RECORD="false"
+  fi
   unstub --allow-missing node || true
   stub node \
     "--version : echo 'v${HOOK_NODE_VERSION}'" \
-    "$PWD/build-summary.mjs --ci buildkite --since * --checkout $PWD --summary-out * --outputs *${2-${SUMMARY_RECORD_ARGS}} : $1"
+    "${SUMMARY_PLUGIN_DIR:-$PWD}/build-summary.mjs --ci buildkite --since * --checkout $PWD --summary-out * --outputs *${2-} : $1"
 }
 
 # The agent calls the hook makes to record the result of a CLI exit of $1,
@@ -3936,71 +3942,113 @@ assert_summary_files_removed() {
   assert_line "The build summary is not annotated, since buildkite-agent is not on this agent's PATH."
 }
 
-@test "build summary with a build record uploads the record the module names, from the directory it was written to" {
+@test "build summary with a build record uploads the record the module names, from the directory it was written to, whatever the CLI's exit status" {
+  local code
   stub docker
-  stub_summary_module "$(summary_module_recording "${SUMMARY_RECORD_NAME}")" "${SUMMARY_RECORD_ARGS}"
-  stub_agent_after_cli 0 \
-    "${SUMMARY_ANNOTATION}" \
-    "artifact upload ${SUMMARY_RECORD_NAME} : echo \"uploaded from \$PWD\"; test -f '${SUMMARY_RECORD_NAME}' && echo 'the record is there'"
   summary_job
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_RECORD="true"
+  for code in 0 1 2; do
+    stub_cli_exiting "${code}"
+    stub_summary_module "$(summary_module_recording "${SUMMARY_RECORD_NAME}")" "${SUMMARY_RECORD_ARGS}"
+    stub_agent_after_cli "${code}" \
+      "${SUMMARY_ANNOTATION}" \
+      "artifact upload ${SUMMARY_RECORD_NAME} : echo \"uploaded from \$PWD\"; test -f '${SUMMARY_RECORD_NAME}' && echo 'the record is there'"
 
-  run "$PWD/hooks/command"
+    run "$PWD/hooks/command"
 
-  unstub buildkite-agent
-  unstub node
-  assert_success
-  assert_line "annotation body: SUMMARY_TABLE"
-  assert_line "Uploading the build record ${SUMMARY_RECORD_NAME} as an artifact. It holds build arg values, each Dockerfile's source and each step's log, unmasked, and anyone who can read this build can download it. To stop that, set build-record: false on the plugin. If it holds a password or token, replace that first, then delete the artifact."
-  assert_line "**Build record.** This job uploads \`${SUMMARY_RECORD_NAME}\` as an artifact. It holds build arg values, each Dockerfile's source and each step's log, unmasked, and anyone who can read this build can download it. To stop that, set \`build-record: false\` on the plugin. If it holds a password or token, replace that first, then delete the artifact."
-  assert_line "uploaded from $(cat "$BATS_TEST_TMPDIR/record-dir")"
-  assert_line "the record is there"
-  assert_summary_files_removed
+    unstub buildkite-agent
+    unstub node
+    assert_equal "${status}" "${code}"
+    assert_line "annotation body: SUMMARY_TABLE"
+    assert_line "Uploading the build record ${SUMMARY_RECORD_NAME} as an artifact. It holds build arg values, each Dockerfile's source and each step's log, unmasked, and anyone who can read this build can download it. To stop that, set build-record: false on the plugin. If it holds a password or token, replace that first, then delete the artifact."
+    assert_line "**Build record.** This job uploads \`${SUMMARY_RECORD_NAME}\` as an artifact. It holds build arg values, each Dockerfile's source and each step's log, unmasked, and anyone who can read this build can download it. To stop that, set \`build-record: false\` on the plugin. If it holds a password or token, replace that first, then delete the artifact."
+    assert_line "uploaded from $(cat "$BATS_TEST_TMPDIR/record-dir")"
+    assert_line "the record is there"
+    assert_summary_files_removed
+  done
 }
 
-@test "build summary keeps the record by default, uploading the record the module names when build-record is left out" {
+# The record holds build arg values unmasked, so from plugin major 36 a pipeline
+# has to ask for it (FJL-6762). Below it a pipeline that leaves the property out
+# keeps the record as it always has, since a main push republishes the plugin on
+# the major its users already pin. The first test's module plan admits no
+# --record-dir, and its agent's plan admits no upload.
+@test "build summary keeps no record when build-record is left out or false, and uploads none, on a hook stamped at plugin major 36" {
+  local hook setting SUMMARY_PLUGIN_DIR
+  hook="$(hook_stamped_at_plugin_major 36)"
+  SUMMARY_PLUGIN_DIR="${hook%/hooks/command}"
   stub docker
-  stub_summary_module "$(summary_module_recording "${SUMMARY_RECORD_NAME}")"
+  summary_job
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  for setting in default false; do
+    stub_cli_exiting 0
+    stub_summary_module "$(summary_module_writing SUMMARY_TABLE)"
+    stub_agent_after_cli 0 "${SUMMARY_ANNOTATION}"
+    if [ "${setting}" = "false" ]; then
+      export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_RECORD="false"
+    else
+      unset BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_RECORD
+    fi
+
+    run "${hook}"
+
+    unstub buildkite-agent
+    unstub node
+    assert_success
+    assert_line "annotation body: SUMMARY_TABLE"
+    refute_output --partial "build record"
+    refute_output --partial "Build record"
+    assert_summary_files_removed
+  done
+}
+
+@test "build summary uploads the record when build-record is left out, on a hook stamped below plugin major 36" {
+  local hook SUMMARY_PLUGIN_DIR
+  hook="$(hook_stamped_at_plugin_major 35)"
+  SUMMARY_PLUGIN_DIR="${hook%/hooks/command}"
+  stub docker
+  summary_job
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  stub_summary_module "$(summary_module_recording "${SUMMARY_RECORD_NAME}")" "${SUMMARY_RECORD_ARGS}"
   stub_agent_after_cli 0 \
     "${SUMMARY_ANNOTATION}" \
-    "artifact upload ${SUMMARY_RECORD_NAME} : echo \"uploaded from \$PWD\"; test -f '${SUMMARY_RECORD_NAME}' && echo 'the record is there'"
-  summary_job
+    "artifact upload ${SUMMARY_RECORD_NAME} : echo 'the record is uploaded'"
   unset BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_RECORD
-  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
 
-  run "$PWD/hooks/command"
-
-  unstub buildkite-agent
-  unstub node
-  assert_success
-  assert_line "Uploading the build record ${SUMMARY_RECORD_NAME} as an artifact. It holds build arg values, each Dockerfile's source and each step's log, unmasked, and anyone who can read this build can download it. To stop that, set build-record: false on the plugin. If it holds a password or token, replace that first, then delete the artifact."
-  assert_line "**Build record.** This job uploads \`${SUMMARY_RECORD_NAME}\` as an artifact. It holds build arg values, each Dockerfile's source and each step's log, unmasked, and anyone who can read this build can download it. To stop that, set \`build-record: false\` on the plugin. If it holds a password or token, replace that first, then delete the artifact."
-  assert_line "uploaded from $(cat "$BATS_TEST_TMPDIR/record-dir")"
-  assert_line "the record is there"
-  assert_summary_files_removed
-}
-
-@test "build summary with build-record false hands the module no record directory and uploads none" {
-  stub docker
-  stub_summary_module "$(summary_module_writing SUMMARY_TABLE)" ""
-  stub_agent_after_cli 0 "${SUMMARY_ANNOTATION}"
-  summary_job
-  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
-  export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_RECORD="false"
-
-  run "$PWD/hooks/command"
+  run "${hook}"
 
   unstub buildkite-agent
   unstub node
   assert_success
   assert_line "annotation body: SUMMARY_TABLE"
-  refute_output --partial "build record"
+  assert_line "the record is uploaded"
+  assert_summary_files_removed
+}
+
+@test "build summary keeps no record when build-record is false, on a hook stamped below plugin major 36" {
+  local hook SUMMARY_PLUGIN_DIR
+  hook="$(hook_stamped_at_plugin_major 35)"
+  SUMMARY_PLUGIN_DIR="${hook%/hooks/command}"
+  stub docker
+  summary_job
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  stub_summary_module "$(summary_module_writing SUMMARY_TABLE)"
+  stub_agent_after_cli 0 "${SUMMARY_ANNOTATION}"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_RECORD="false"
+
+  run "${hook}"
+
+  unstub buildkite-agent
+  unstub node
+  assert_success
+  assert_line "annotation body: SUMMARY_TABLE"
+  refute_output --partial "uild record"
   assert_summary_files_removed
 }
 
 # A tier deploy builds no image, so it keeps no record whatever build-record
-# says. The property is on by default, so it is never refused there. The
+# says, and is not refused for it, so one step template serves every target. The
 # module's plan admits no --record-dir, and the agent's admits no upload.
 @test "a tier deploy keeps no record and uploads none, whether build-record is left out or true" {
   local target noun setting
@@ -4013,7 +4061,7 @@ assert_summary_files_removed() {
     esac
     for setting in default true; do
       restub_agent_tools
-      stub_summary_module "echo 'No image build found for this run.'" ""
+      stub_summary_module "echo 'No image build found for this run.'"
       stub_agent_after_cli 0
       export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="${target}"
       if [ "${setting}" = "true" ]; then
