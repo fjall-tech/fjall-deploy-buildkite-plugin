@@ -3943,19 +3943,22 @@ assert_summary_files_removed() {
 }
 
 @test "build summary with a build record uploads the record the module names, from the directory it was written to, whatever the CLI's exit status" {
-  local code
+  local code hook major SUMMARY_PLUGIN_DIR
   stub docker
   summary_job
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_RECORD="true"
-  for code in 0 1 2; do
+  for major in 35 36 37; do
+    code="$((major - 35))"
+    hook="$(hook_stamped_at_plugin_major "${major}")"
+    SUMMARY_PLUGIN_DIR="${hook%/hooks/command}"
     stub_cli_exiting "${code}"
     stub_summary_module "$(summary_module_recording "${SUMMARY_RECORD_NAME}")" "${SUMMARY_RECORD_ARGS}"
     stub_agent_after_cli "${code}" \
       "${SUMMARY_ANNOTATION}" \
       "artifact upload ${SUMMARY_RECORD_NAME} : echo \"uploaded from \$PWD\"; test -f '${SUMMARY_RECORD_NAME}' && echo 'the record is there'"
 
-    run "$PWD/hooks/command"
+    run "${hook}"
 
     unstub buildkite-agent
     unstub node
