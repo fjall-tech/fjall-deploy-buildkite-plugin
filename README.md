@@ -414,6 +414,13 @@ Leave `mode` out when you set `image-tag`. The roll takes precedence over any `m
 
 **If anything since the app's last successful full deploy to the same account and region adds or edits a database migration, run a full deploy.** That includes an earlier commit whose deploy failed or never ran, because an image holds every commit before it. A full deploy to staging doesn't count for production. A code only deploy or an `image-tag` roll can put the new code live without running the migration.
 
+**An `image-tag` roll can run database migrations, and rolling back runs the older version's.** Newer migrations stay applied, so the older code then runs against the newer database, and some migration tools fail there. What runs depends on `migrations.mode` in your `infrastructure.ts`.
+
+- **Not set, or `init-container`.** Each new task runs the migrations of the image you roll to before the app starts.
+- **`lifecycle-hook` or `post-deploy`.** From fjall 45, the roll runs the migration step of the image you roll to. Before that, it ran the step of the version you were leaving. With `post-deploy`, the step runs once the new code is live. If the migration fails, ECS should put the service back on the version it was running, unless your `infrastructure.ts` turns that off with `circuitBreaker`.
+
+If `migrations.image` names an image outside the app's own repository, the roll runs that image's migrations instead. If you aren't sure which of these your app has, run a full deploy.
+
 ### Infrastructure Only
 
 Deploys the stacks that changed, or every stack with `force`, and builds and rolls the checkout's images only when the Compute stack is among them. It never runs a static site's or OpenNext build command. Where the checkout holds no built output, as in a fresh one, it refuses such an app, so deploy that app in full.
@@ -456,7 +463,7 @@ The block step can't hold the code back when the Compute stack has changed, or w
 
 ### Code Only
 
-Builds the app's images and rolls its services and container image functions to them. It changes no template and runs no database migration, so **check first that you don't [need a full deploy](#database-migrations).**
+Builds the app's images and rolls its services and container image functions to them. It changes no template and can put new code live without its database migration, so **check first that you don't [need a full deploy](#database-migrations).**
 
 ```yaml
 steps:
