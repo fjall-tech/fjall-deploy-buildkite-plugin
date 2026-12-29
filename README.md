@@ -678,6 +678,20 @@ An agent that has cloned the moving major tag keeps that copy. It reaches a newe
 
 ## Breaking changes
 
+### v36.0.0
+
+v36 comes with fjall 45.0.0, and installs CLI 45 by default. A pipeline pinned to `#v35` with no `cli-version` keeps CLI 44 until its owner moves the pin. A pipeline that names the plugin with no version, or `#main`, moves to v36 the next time its agent clones the plugin fresh after v36 is published. A pipeline that sets `cli-version` to a major or an exact version keeps that CLI. On every plugin major, `latest` moves to 45 once npm's `latest` is 45.0.0, and `auto` follows the app's `@fjall/components-infrastructure`.
+
+- **The build record is off by default.** The plugin uploads the builder's record of the run's images only when the step sets `build-record: true`. v35 uploads it unless the step sets `build-record: false`. See [Keeping the build record](#keeping-the-build-record).
+
+Read the fjall 45.0.0 release note before you move, since 45.0.0 has breaking changes of its own. If your app runs ClickHouse on Fjall, its first deploy on 45.0.0 replaces the database's server, so read the top of that note first. These are some of the changes that can stop a pipeline that passes today.
+
+- **A build script that calls `buildkite-agent` or uses the Fjall deploy token.** CLI 45 gives your project's code neither.
+- **A destroy that finds no stack.** It fails unless the step sets `if-exists: true`.
+- **An untracked `mode: deploy-only` deploy.** It stops, as an untracked deploy that builds an image already does.
+
+Rollback: don't start by pinning `v35`, because it installs CLI 44, which can shorten how long your logs are kept without asking, and AWS then deletes the older ones for good. Follow the steps for going back on the 45.0.0 upgrade page, in their order. The pipeline's owner pins `v35` last, once every app, account and organisation it deploys is back on 44.x. In the same change, they take out a `cli-version` of `45`, a 45 release or `latest`, which overrides the default.
+
 ### v35.0.0
 
 v35 comes with fjall 44.0.0, and installs CLI 44 by default. Nothing else about how v35.0.0 runs has changed since the last v34 release. In a later 35.x release, the `fjall` command in the job log shows no build arg's value, no `build-secrets` line and no approval token. A pipeline pinned to `#v34` with no `cli-version` keeps CLI 43 until its owner moves the pin. A pipeline that names the plugin with no version, or `#main`, moves to v35 the next time its agent clones the plugin fresh after v35 is published. A pipeline that sets `cli-version` to a major or an exact version keeps that CLI. On every plugin major, `latest` moves to 44 once npm's `latest` is 44.0.0, and `auto` follows the app's `@fjall/components-infrastructure`.
