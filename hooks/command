@@ -1226,7 +1226,7 @@ if [ "${cmd}" = "deploy" ] && [ "${exit_code}" -eq 4 ] && [ -f "${withheld_file}
   fi
 fi
 
-# Exit 2 = the run stopped without failing: a plan with changes pending
+# Exit 2 = the run stopped, which fails the step: a plan with changes pending
 # approval, a plan refused at the approval gate, or a run cancelled before it
 # completed, which can stop after applying part of its change. The exit code
 # does not say which; only a pending plan prints an approval token. Classify
@@ -1287,8 +1287,13 @@ if command -v buildkite-agent > /dev/null 2>&1; then
     buildkite-agent meta-data set "fjall-deploy:approval-token" "${token_line#Approval token: }" || true
   fi
   if [ "${result}" = "plan-pending" ] && [ -n "${token_line}" ]; then
+    asked_to_deploy=""
+    # Only the CLI knows why the run stopped, and its log says so.
+    if [ "${cmd}" = "deploy" ] && [ "${plan}" != "true" ] && [ "${require_approval}" != "true" ]; then
+      asked_to_deploy=" This step asked to deploy, so stopping at the plan failed it. The step log says why it stopped."
+    fi
     buildkite-agent annotate --style warning \
-      "Fjall plan for **${target}** has changes pending approval. Re-run with the \`approval-token\` property set to the \`fjall-deploy:approval-token\` meta-data value to apply." || true
+      "Fjall plan for **${target}** has changes pending approval. Re-run with the \`approval-token\` property set to the \`fjall-deploy:approval-token\` meta-data value to apply.${asked_to_deploy}" || true
   elif [ "${result}" = "plan-pending" ]; then
     buildkite-agent annotate --style warning \
       "Fjall stopped **${target}** before it completed: the approval gate refused the plan, or the run was cancelled. A cancelled run can stop after applying part of its change; the step log says which." || true

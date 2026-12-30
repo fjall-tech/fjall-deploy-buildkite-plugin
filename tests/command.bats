@@ -1127,6 +1127,58 @@ teardown() {
   unstub buildkite-agent
   assert_failure 2
   assert_output --partial "annotation: Fjall plan for **my-app** has changes pending approval. Re-run with the"
+  refute_output --partial "This step asked to deploy"
+}
+
+@test "exit 2 with an approval token tells a step that asked to deploy why it failed" {
+  fjall --version >/dev/null
+  fjall drain-remaining-plan-line >/dev/null
+  unstub fjall
+  stub fjall \
+    "--version : echo 'fjall/0.88.3'" \
+    "ci run deploy my-app --non-interactive : printf 'Approval %s: %s\n' token tok-123; exit 2"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result plan-pending : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "meta-data set fjall-deploy:approval-token tok-123 : true" \
+    "annotate --style warning * : echo \"annotation: \$4\""
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "$PWD/hooks/command"
+
+  unstub buildkite-agent
+  assert_failure 2
+  assert_output --partial "meta-data value to apply. This step asked to deploy, so stopping at the plan failed it. The step log says why it stopped."
+  refute_output --partial "CI deploy token"
+}
+
+# Fjall asks again when a run before this one left work behind, whatever the
+# step's key, so a CI deploy token wouldn't have deployed past the stop.
+@test "exit 2 on a step that brought an approval doesn't say a CI deploy token goes through" {
+  local approved="earlier" flag="--approval-token"
+  fjall --version >/dev/null
+  fjall drain-remaining-plan-line >/dev/null
+  unstub fjall
+  stub fjall \
+    "--version : echo 'fjall/0.88.3'" \
+    "ci run deploy my-app --non-interactive ${flag} ${approved} : printf 'Approval %s: %s\n' token tok-123; exit 2"
+  stub buildkite-agent \
+    "meta-data set fjall-deploy:result plan-pending : true" \
+    "meta-data set fjall-deploy:duration * : true" \
+    "meta-data set fjall-deploy:approval-token tok-123 : true" \
+    "annotate --style warning * : echo \"annotation: \$4\""
+
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  # credential-scan-allow-next-line mask -- a stub value this test makes up
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_APPROVAL_TOKEN="${approved}"
+
+  run "$PWD/hooks/command"
+
+  unstub buildkite-agent
+  assert_failure 2
+  assert_output --partial "meta-data value to apply. This step asked to deploy, so stopping at the plan failed it. The step log says why it stopped."
+  refute_output --partial "CI deploy token"
 }
 
 # Exit 2 also ends a run the approval gate refused, or one cancelled before it
