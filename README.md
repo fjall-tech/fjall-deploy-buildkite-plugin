@@ -412,7 +412,7 @@ Leave `mode` out when you set `image-tag`. The roll takes precedence over any `m
 
 ### Database Migrations
 
-**If you've put a whole database back to an earlier time, or undone a migration by hand, stop and email support@fjall.io first.** A full deploy, a code only deploy and an `image-tag` roll can each run a migration again.
+**If anybody has put this app's database back to an earlier time, made a restored copy of it, or undone a migration, by hand or with a tool, don't deploy or roll back yet.** Each can run a migration again, and change or delete your data. Pause this pipeline and anything else that deploys the app, take a snapshot of that database, and [check which migrations would run](https://docs.fjall.io/cli/releases#rollback-and-migrations). If one you don't want is waiting, we know no steps we trust yet for deploying. If you'd like help, email support@fjall.io.
 
 **If anything since the app's last successful full deploy to the same account and region adds or edits a database migration, run a full deploy.** That includes an earlier commit whose deploy failed or never ran, because an image holds every commit before it. A full deploy to staging doesn't count for production. A code only deploy or an `image-tag` roll can put the new code live without running the migration.
 
@@ -485,7 +485,9 @@ A deploy that compares refuses before it builds an image in either of these case
 - **A stack differs, or Fjall can't read it.** Run a full deploy.
 - **A service may bring a database migration.** That is a service with a deploy hook, with a container built from the app that another container waits for, or with a task definition Fjall can't read, such as one with a condition in it. Run a full deploy, which runs the migration. Fjall can tell there is no new one, and goes ahead, when it can read the task definitions of the service and its migration, the service connects to 1 relational database, 1 ClickHouse database or 1 of each, each declares `migrations:` with no `versionResolver`, the service doesn't set `schemaGate: false`, and the app's last full deploy ran on `@fjall/components-infrastructure` 43 or later. Any other service like that always needs a full deploy.
 
-It compares with what the last full or infrastructure only deploy recorded, not with the database itself. So if you've put a whole database back to an earlier time, or undone a migration by hand, stop and email support@fjall.io before any deploy or roll.
+It compares with what the last full or infrastructure only deploy recorded, not with the database itself.
+
+**If anybody has put this app's database back to an earlier time, made a restored copy of it, or undone a migration, by hand or with a tool, don't deploy or roll back yet.** Each can run a migration again, and change or delete your data. Pause this pipeline and anything else that deploys the app, take a snapshot of that database, and [check which migrations would run](https://docs.fjall.io/cli/releases#rollback-and-migrations). If one you don't want is waiting, we know no steps we trust yet for deploying. If you'd like help, email support@fjall.io.
 
 An app that puts something into its templates that changes on every commit, such as the commit's SHA, always differs. For such an app, build the image first and roll it with `image-tag`, which compares nothing. The roll doesn't stop for a new database migration, so each time, check first that you don't [need a full deploy](#database-migrations).
 
@@ -564,7 +566,9 @@ steps:
 
 The shared ending holds only where the services run the same image, because a tag's ending comes from its image's digest. Where they run different images, the roll is refused and no service rolls. Roll each service in a step of its own instead, with `service` and its own tag (Deploy Specific Service, above).
 
-**A rollback can also run a database migration again. If you've put a whole database back to an earlier time, or undone a migration by hand, stop and email support@fjall.io first.** Don't run a full deploy either, because it can run a migration again too. [Database Migrations](#database-migrations) says which ones a roll runs.
+**If anybody has put this app's database back to an earlier time, made a restored copy of it, or undone a migration, by hand or with a tool, don't deploy or roll back yet.** Each can run a migration again, and change or delete your data. Pause this pipeline and anything else that deploys the app, take a snapshot of that database, and [check which migrations would run](https://docs.fjall.io/cli/releases#rollback-and-migrations). If one you don't want is waiting, we know no steps we trust yet for deploying. If you'd like help, email support@fjall.io.
+
+Even if none of that has happened, a rollback can run a database migration. [Database Migrations](#database-migrations) says which ones a roll runs.
 
 **Start the build on the pipeline's default branch.** From any other branch, Buildkite skips the roll back and the build can still pass, while the bad release stays live. Check that the step ran, since a skipped one has no log and rolled nothing.
 
