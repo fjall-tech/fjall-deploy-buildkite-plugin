@@ -36,8 +36,12 @@
  *    earlier attempt left reads as unset. A running build whose last started
  *    attempt recorded nothing counts only until the job that started it ends,
  *    since a deploy that ended with no result deployed nothing this check can
- *    see. If Y then fails a check, X does not skip, and looks no further back
- *    for another Y.
+ *    see. A pull request's build with nothing recorded is never Y, since the
+ *    documented `if` on the deploy step skips it. That `if` skips a tag's build
+ *    too, and a tag named `main` reads as a `main` build here. Buildkite's
+ *    builds API documents no field that tells it apart (read 30 December 2026),
+ *    so it can be Y, which is why the README turns tag builds off. If Y then
+ *    fails a check, X does not skip, and looks no further back for another Y.
  * 3. Y's commit y is a full sha, and Y has exactly one job keyed `<after>`
  *    that was not retried, which passed.
  * 4. x has a parent and is on y's first parent line, and no commit from y
@@ -162,13 +166,34 @@ function recordsNoDeploy(result) {
   return result === undefined || result === "" || result === "superseded";
 }
 
+/**
+ * True for a pull request's build. Buildkite's answer gives any other build
+ * `null` or an empty object here, so only an id tells the two apart.
+ */
+function isPullRequest(build) {
+  const { pull_request: pullRequest } = build;
+  return (
+    isRecord(pullRequest) &&
+    pullRequest.id !== undefined &&
+    pullRequest.id !== null
+  );
+}
+
+/**
+ * Whether a newer build can still deploy, or has. A pull request's build that
+ * has recorded no deploy won't, since the documented `if` on the deploy step
+ * skips it, so it is never a build to skip for.
+ */
 function isEligible(build) {
   const { eligibility } = stateOf(build);
   if (eligibility === "no" || !isRecord(build.meta_data)) return false;
   const running = eligibility === "unless-it-recorded-another-result";
   if (startedUnrecorded(build)) return running && !startedDeployEnded(build);
   const result = metaValue(build, RESULT_KEY);
-  return result === "success" || (running && result === undefined);
+  return (
+    result === "success" ||
+    (running && result === undefined && !isPullRequest(build))
+  );
 }
 
 const deploy = (reason) => ({ kind: "deploy", reason });

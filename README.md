@@ -12,14 +12,14 @@ From fjall 45, an `account` or `platform` destroy also fails, before it changes 
 
 ## Quick Start
 
-A Buildkite pipeline builds every branch unless you limit it. So the `if` line below runs the deploy only on the pipeline's default branch, and never for a pull request. If production deploys from another branch, make that branch the default in the pipeline's settings and leave the `if` line as it is.
+A Buildkite pipeline builds every branch unless you limit it. So the `if` line below runs the deploy only on the pipeline's default branch, and never for a pull request or a tag. If production deploys from another branch, make that branch the default in the pipeline's settings and leave the `if` line as it is.
 
 Check the default branch in the pipeline's settings before you rely on this. When the line doesn't match, Buildkite skips the step and the build can still pass, so nothing tells you that it didn't deploy. To check a build, open its deploy step and see that it ran, or run `fjall releases my-app`.
 
 ```yaml
 steps:
   - label: ":rocket: Deploy"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           target: my-app
@@ -111,7 +111,7 @@ runs longer than an hour fails part-way on this path too.
 ```yaml
 steps:
   - label: ":rocket: Deploy"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           target: my-app
@@ -128,7 +128,7 @@ Use the [aws-assume-role-with-web-identity](https://github.com/buildkite-plugins
 ```yaml
 steps:
   - label: ":rocket: Deploy"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - aws-assume-role-with-web-identity#v1.0.0:
           role-arn: arn:aws:iam::123456789012:role/deploy
@@ -148,7 +148,7 @@ Export `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` from an environment hook 
 ```yaml
 steps:
   - label: ":rocket: Deploy"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     env:
       AWS_REGION: "us-east-1"
     plugins:
@@ -285,7 +285,7 @@ So keep the record only where everybody who can read the build may see all of th
 ```yaml
 steps:
   - label: ":rocket: Deploy"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           target: my-app
@@ -310,7 +310,7 @@ Fjall serialises deployments that touch the same infrastructure (the deploy slot
 ```yaml
 steps:
   - label: ":rocket: Deploy"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     concurrency_group: "fjall-deploy-my-app"
     concurrency: 1
     plugins:
@@ -328,7 +328,7 @@ Set `supersede` when your pipeline creates a deploy build for each green commit 
 ```yaml
 steps:
   - label: ":rocket: Deploy"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           target: my-app
@@ -354,7 +354,7 @@ A build skips only when all of these hold.
 
 - Its creator marked it, by sending `"meta_data": {"fjall-deploy:supersedable": "true"}` in the body of its [create build](https://buildkite.com/docs/apis/rest-api/builds#create-a-build) request. A build started from the dashboard carries no marker, so a hand rollback always deploys.
 - It is a build of `main`, among the 100 newest `main` builds of its pipeline, and not a rebuild.
-- The newest newer build that can still deploy, or has deployed, has passed its `after` step, and its commit has this build's commit in its first parent history. Such a build is running with `fjall-deploy:result` unset or `success`, or passed with `success`. A result counts only when the attempt that last started a deploy recorded it, and a running build whose last started deploy ended with no result counts no more, since that deploy deployed nothing the check can see. Its `after` step is judged by the job the step last ran. A build that recorded anything else, `superseded` included, will not deploy its commit, so it is passed over.
+- The newest newer build that can still deploy, or has deployed, has passed its `after` step, and its commit has this build's commit in its first parent history. Such a build is running with `fjall-deploy:result` unset or `success`, or passed with `success`. A result counts only when the attempt that last started a deploy recorded it, and a running build whose last started deploy ended with no result counts no more, since that deploy deployed nothing the check can see. Its `after` step is judged by the job the step last ran. A build that recorded anything else, `superseded` included, will not deploy its commit, so it is passed over. So is a pull request's build that hasn't started a deploy, because the `if` line above skips its deploy step. Without that line, a pull request from a branch named `main` can still deploy, and then both builds do, one after the other. To stop that, add the line. A tag named `main` can't be told apart from a build of `main` here, so keep tag builds off.
 - No commit on that newer build's first parent line, from this build's commit up to the newer build's own, is a barrier. A merge commit on that line is judged by its diff against its first parent, which holds the net change of every commit it merged.
 
 Only that one newer build is judged. When it fails either of the last two checks, this build does not skip, rather than looking at an older one, so it never steps over a hand rollback. A build whose own `fjall-deploy:result` already records anything but `superseded` or `success` never skips either, so the retry of a failed deploy never writes `superseded` over the failure. Nor does a build whose own `fjall-deploy:started` is set, since an earlier attempt then started a deploy whose result may be lost.
@@ -430,7 +430,7 @@ Deploys the stacks that changed, or every stack with `force`, and builds and rol
 ```yaml
 steps:
   - label: ":construction: Infra"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           target: my-app
@@ -443,7 +443,7 @@ To release the code after the infrastructure, follow that step with a full deplo
 ```yaml
 steps:
   - label: ":construction: Infra"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           target: my-app
@@ -451,10 +451,10 @@ steps:
           mode: infra-only
 
   - block: ":raised_hand: Release the code?"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
 
   - label: ":rocket: Release"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           target: my-app
@@ -470,7 +470,7 @@ Builds the app's images and rolls its services and container image functions to 
 ```yaml
 steps:
   - label: ":package: Code"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           target: my-app
@@ -499,7 +499,7 @@ Through fjall 42, a code only step with no assembly is refused. There, use a ful
 # Never leave a fixed tag in a pipeline that builds on a push, or each push puts that image back live.
 steps:
   - label: ":package: Code"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           target: my-app
@@ -515,10 +515,10 @@ This deletes the app from AWS. Give it a pipeline of its own that builds nothing
 # Only in a pipeline a person starts, never one that builds on a push.
 steps:
   - block: ":fire: Delete my-app from AWS?"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
 
   - label: ":fire: Destroy"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           command: destroy
@@ -537,7 +537,7 @@ Neither is for a new database migration, so check first that you don't [need a f
 # Never leave a fixed tag in a pipeline that builds on a push, or each push puts that image back live.
 steps:
   - label: ":whale: API"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           target: my-app
@@ -553,7 +553,7 @@ A tier `target` routes to the noun-verb tier command. This runs `fjall org deplo
 ```yaml
 steps:
   - label: ":earth_africa: Organisation"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           target: organisation
@@ -578,7 +578,7 @@ Keep this step out of the pipeline that deploys on push, or each push would roll
 # Only in a pipeline a person starts, never one that builds on a push.
 steps:
   - label: ":rewind: Roll back"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           target: my-app
@@ -595,7 +595,7 @@ To pin an exact CLI release, put a version that `npm view fjall versions` lists 
 ```yaml
 steps:
   - label: ":rocket: Deploy"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           target: my-app
@@ -608,7 +608,7 @@ steps:
 ```yaml
 steps:
   - label: ":test_tube: Staging"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           target: my-app
@@ -617,17 +617,17 @@ steps:
   - wait
 
   - block: ":raised_hand: Deploy to Production?"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
 
   - label: ":rocket: Production"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     plugins:
       - fjall-tech/fjall-deploy#v36:
           target: my-app
           environment: production
 ```
 
-To deploy other branches to staging, change the staging step's line to `if: build.pull_request.id == null`, and add those branches to the pipeline's branch filter and to the secret's access policy. Keep pull request builds off. On GitHub, a branch with an open pull request then won't deploy to staging. Do it only if you'd trust everybody who can push to the repository as an administrator. A staging deploy runs that branch's own code beside the token. Fjall refuses a deploy outside a token's limits, but don't count on those limits to keep that code out of your other AWS accounts, production included.
+To deploy other branches to staging, change the staging step's line to `if: build.pull_request.id == null && build.tag == null`, and add those branches to the pipeline's branch filter and to the secret's access policy. Keep pull request builds and tag builds off. On GitHub, a branch with an open pull request then won't deploy to staging. Do it only if you'd trust everybody who can push to the repository as an administrator. A staging deploy runs that branch's own code beside the token. Fjall refuses a deploy outside a token's limits, but don't count on those limits to keep that code out of your other AWS accounts, production included.
 
 The production step builds what it deploys. `skip-build` would not reuse what staging built: it skips only a static-site or OpenNext build command, never a Docker build.
 
@@ -658,7 +658,7 @@ The hook installs `cli-version` with `npm install -g` on every run. npm's cache 
 ```yaml
 steps:
   - label: ":rocket: Deploy"
-    if: build.branch == pipeline.default_branch && build.pull_request.id == null
+    if: build.branch == pipeline.default_branch && build.pull_request.id == null && build.tag == null
     cache:
       name: fjall-deploy-npm
       paths:
