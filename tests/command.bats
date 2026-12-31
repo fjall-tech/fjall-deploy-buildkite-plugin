@@ -786,6 +786,97 @@ teardown() {
   assert_line "cli received: platform destroy --non-interactive --force --if-exists"
 }
 
+@test "Destroys with expect-account, which ci run takes as --expect-account" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND="destroy"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_EXPECT_ACCOUNT="012345678901"
+
+  run "$PWD/hooks/command"
+
+  assert_success
+  assert_line "cli received: ci run destroy my-app --non-interactive --expect-account 012345678901"
+  refute_output --partial "No AWS account was checked"
+}
+
+@test "a destroy that leaves expect-account out runs as it did, and says no account was checked" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND="destroy"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  unset BUILDKITE_PLUGIN_FJALL_DEPLOY_EXPECT_ACCOUNT
+
+  run "$PWD/hooks/command"
+
+  assert_success
+  assert_line "cli received: ci run destroy my-app --non-interactive"
+  assert_line "No AWS account was checked, because expect-account isn't set."
+}
+
+@test "a deploy says nothing of an account it never checks" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+
+  run "$PWD/hooks/command"
+
+  assert_success
+  refute_output --partial "No AWS account was checked"
+}
+
+@test "an expect-account of - stops an app or a tier destroy, and says to check its variable" {
+  local target
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND="destroy"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_EXPECT_ACCOUNT="-"
+  for target in my-app platform; do
+    export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="${target}"
+
+    run "$PWD/hooks/command"
+
+    assert_failure
+    assert_line "Error: 'expect-account' cannot be '-'. Check that the variable it comes from resolves. Nothing was changed."
+    refute_output --partial "Installing fjall"
+    refute_output --partial "cli received:"
+  done
+}
+
+@test "an expect-account written as a list or a map stops a destroy" {
+  local suffix
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND="destroy"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  for suffix in 0 ID; do
+    export "BUILDKITE_PLUGIN_FJALL_DEPLOY_EXPECT_ACCOUNT_${suffix}=012345678901"
+
+    run "$PWD/hooks/command"
+    unset "BUILDKITE_PLUGIN_FJALL_DEPLOY_EXPECT_ACCOUNT_${suffix}"
+
+    assert_failure
+    assert_line "Error: 'expect-account' must be a single value, not a list or a map. The value given is not repeated here. Nothing was changed."
+    refute_output --partial "012345678901"
+    refute_output --partial "Installing fjall"
+  done
+}
+
+@test "an empty expect-account stops a destroy, and says to check its variable" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND="destroy"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_EXPECT_ACCOUNT=""
+
+  run "$PWD/hooks/command"
+
+  assert_failure
+  assert_line "Error: 'expect-account' is empty: give it a value, or leave it out. Check that the variable it comes from resolves. Nothing was changed."
+  refute_output --partial "Installing fjall"
+  refute_output --partial "cli received:"
+}
+
+@test "a tier destroy refuses expect-account, since its leaf takes none" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND="destroy"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="platform"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_EXPECT_ACCOUNT="012345678901"
+
+  run "$PWD/hooks/command"
+
+  assert_failure
+  assert_output --partial "not valid with tier target 'platform': expect-account."
+  refute_output --partial "Installing fjall"
+}
+
 @test "Deploys with force-untracked, which ci run takes as --force-untracked" {
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
   export BUILDKITE_PLUGIN_FJALL_DEPLOY_FORCE_UNTRACKED="true"
@@ -2613,10 +2704,13 @@ assert_agent_node_kept() {
 # in the GitHub Action: `image-tag: "${ROLLBACK_TAG:--}"` writes it when the
 # variable is unset or empty, and the property reads as left out, on the app
 # path and beside a tier target alike. A list property's single `-` reads the
-# same way. The properties are plugin.yml's.
-@test "every property with no value of its own reads - as left out" {
+# same way. The properties are plugin.yml's, less expect-account, whose own
+# test holds that it refuses `-`.
+@test "every property with no value of its own but expect-account reads - as left out" {
   local properties property env_name
   properties="$(properties_by_own_value without)"
+  [[ $'\n'"${properties}"$'\n' == *$'\n'expect-account$'\n'* ]]
+  properties="$(grep -vxF -- expect-account <<< "${properties}")"
   for property in ${properties}; do
     env_name="$(property_env "${property}")"
     restub_agent_tools

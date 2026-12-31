@@ -87,6 +87,9 @@ configuration:
       type: boolean
       default: false
       description: "Destroy only. An application takes it from fjall 44.1, and a tier target from fjall 45. Say that the target may already be gone, as in a clean up job. From fjall 45, a destroy that finds no stack fails without it, and still fails with it when a stack is in another Region your organisation uses or one of those Regions couldn't be read"
+    expect-account:
+      type: string
+      description: "Destroy only, from fjall 45.1, and never with a tier target. The 12 digit AWS account number the app has to be in, in quotes. The destroy is refused, before anything is deleted, when the target is in any other account. An empty value or a `-` stops the step before anything is changed, so check that the variable it comes from resolves. Left out, no account is checked, and the log says so"
     build-record:
       type: boolean
       default: false

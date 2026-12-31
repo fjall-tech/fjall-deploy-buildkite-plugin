@@ -96,6 +96,7 @@ working_dir="${BUILDKITE_PLUGIN_FJALL_DEPLOY_WORKING_DIRECTORY:-.}"
 force="${BUILDKITE_PLUGIN_FJALL_DEPLOY_FORCE-false}"
 force_untracked="${BUILDKITE_PLUGIN_FJALL_DEPLOY_FORCE_UNTRACKED-false}"
 if_exists="${BUILDKITE_PLUGIN_FJALL_DEPLOY_IF_EXISTS-false}"
+expect_account="${BUILDKITE_PLUGIN_FJALL_DEPLOY_EXPECT_ACCOUNT:-}"
 # Left out, build-record is off from plugin major 36 and on below it (FJL-6762).
 build_record_default="false"
 if [ "${fjall_plugin_major}" -lt 36 ]; then
@@ -153,7 +154,7 @@ require_value() {
   local var
   var="BUILDKITE_PLUGIN_FJALL_DEPLOY_$(printf '%s' "$1" | tr 'a-z-' 'A-Z_')"
   if [ -n "${!var+set}" ] && [ -z "${!var}" ]; then
-    refuse "'$1' is empty: give it a value, or leave it out."
+    refuse "'$1' is empty: give it a value, or leave it out.${2:+ $2}"
   fi
 }
 require_value command
@@ -165,6 +166,16 @@ require_value region
 require_value image-tag
 require_value approval-token
 require_value destruction-consent-digest
+# Read as left out, an empty one, a `-`, or a list or map, whose variables
+# carry a suffix, would destroy with no account checked.
+check_the_variable="Check that the variable it comes from resolves. Nothing was changed."
+require_value expect-account "${check_the_variable}"
+if [ "${expect_account}" = "-" ]; then
+  refuse "'expect-account' cannot be '-'. ${check_the_variable}"
+fi
+for name in ${!BUILDKITE_PLUGIN_FJALL_DEPLOY_EXPECT_ACCOUNT_@}; do
+  refuse "'expect-account' must be a single value, not a list or a map. ${not_repeated} Nothing was changed."
+done
 require_value cli-version
 require_value working-directory
 
@@ -172,7 +183,8 @@ require_value working-directory
 # in the GitHub Action, whose inputs default to it: a pipeline that may have
 # no value writes `image-tag: "${ROLLBACK_TAG:--}"`, and the property reads
 # as left out. None of these properties takes a value beginning with `-`.
-# A list property's single `-` is read by the list check. Keep in lockstep
+# expect-account has no value of its own and refuses `-`, just above. A list
+# property's single `-` is read by the list check. Keep in lockstep
 # with the GitHub Action's action.yml.
 for name in service environment deploy_target region image_tag approval_token consent_digest; do
   if [ "${!name}" = "-" ]; then
@@ -211,6 +223,7 @@ reject_leading_dash region "${region}"
 reject_leading_dash image-tag "${image_tag}"
 reject_leading_dash approval-token "${approval_token}"
 reject_leading_dash destruction-consent-digest "${consent_digest}"
+reject_leading_dash expect-account "${expect_account}"
 
 # A list property arrives as indexed variables (_0, _1, ...), each item
 # guarded like the scalars. A single value arrives under the bare name, a map
@@ -404,6 +417,7 @@ if [ -n "${tier_noun}" ]; then
   if [ "${supersede}" = "true" ]; then incompatible+=("supersede"); fi
   if [ "${force_untracked}" = "true" ]; then incompatible+=("force-untracked"); fi
   if [ "${cmd}" = "deploy" ] && [ "${if_exists}" = "true" ]; then incompatible+=("if-exists"); fi
+  if [ -n "${expect_account}" ]; then incompatible+=("expect-account"); fi
   if [ "${#incompatible[@]}" -gt 0 ]; then
     echo "^^^ +++"
     echo "Error: these properties are not valid with tier target '${target}': ${incompatible[*]}. Tier deploys accept only force, verbose, remediate, destruction-consent-digest and no-cascade (organisation only), and tier destroys only force, verbose, if-exists and no-cascade."
@@ -502,6 +516,12 @@ else
 
   if [ "${if_exists}" = "true" ]; then
     args+=(--if-exists)
+  fi
+
+  if [ -n "${expect_account}" ]; then
+    args+=(--expect-account "${expect_account}")
+  elif [ "${cmd}" = "destroy" ]; then
+    echo "No AWS account was checked, because expect-account isn't set."
   fi
 
   if [ "${verbose}" = "true" ]; then
