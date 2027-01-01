@@ -413,6 +413,31 @@ setup() {
   FJALL_CLI_DEFAULT_MAJOR="$(read_hook_pin fjall_cli_default_major)"
 
   stub_agent_tools
+
+  # A test gives the hook its options as variables, and the agent gives it the
+  # step's list beside them, so each run of the hook gets the list those
+  # variables came from. A test that gives a list of its own sets OWN_STEP_LIST.
+  eval "bats_$(declare -f run)"
+  run() {
+    if [ -z "${OWN_STEP_LIST-}" ] && [[ " $* " =~ /(hooks/command|hook-wrapper)\  ]]; then
+      give_the_step_list
+    fi
+    bats_run "$@"
+  }
+}
+
+# Exports a list that names each of the plugin's option variables the test set.
+give_the_step_list() {
+  local name list=""
+  for name in ${!BUILDKITE_PLUGIN_FJALL_DEPLOY_@}; do
+    list+="${list:+,}\"${name#BUILDKITE_PLUGIN_FJALL_DEPLOY_}\":\"\""
+  done
+  export BUILDKITE_PLUGIN_CONFIGURATION="{${list}}"
+}
+
+# Exports $1 as the step's whole list, the one thing the hook is given of it.
+give_step_list() {
+  export OWN_STEP_LIST=yes BUILDKITE_PLUGIN_CONFIGURATION="$1"
 }
 
 teardown() {
@@ -4323,4 +4348,194 @@ assert_summary_files_removed() {
   assert_success
   assert_line "cli received: ci run destroy my-app --non-interactive"
   assert_equal "${lines[-1]}" "No build summary, since a destroy builds no image."
+}
+
+# The step's list names every option the hook may read. Each test here gives
+# the hook its own list, as the agent writes one.
+@test "takes every option given under the plugin" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_SERVICE="web"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_DEPLOY_TARGET="staging"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_VERBOSE="true"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_IMAGE_TAG="-"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS_0='A="1", {2}'
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS_1='B=C:\d'
+  give_step_list '{"build-args":["A=\"1\", {2}","B=C:\\d"],"deploy-target":"staging","image-tag":"-","service":"web","target":"my-app","verbose":true}'
+
+  run "$PWD/hooks/command"
+
+  assert_success
+  assert_line 'cli received: ci run deploy my-app --service web --non-interactive --target staging --build-arg A="1", {2} --build-arg B=C:\d --verbose'
+}
+
+@test "takes the options of an object, its list included" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_COMMAND="build"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_SUPERSEDE_AFTER="checks"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_SUPERSEDE_BARRIERS_0="infra"
+  give_step_list '{"command":"build","supersede":{"after":"checks","barriers":["infra"]},"target":"my-app"}'
+
+  run "$PWD/hooks/command"
+
+  assert_failure
+  assert_line "Error: 'supersede' is valid only with command: deploy (got 'build')."
+}
+
+@test "refuses an option the step did not give" {
+  local property name count=0
+  for property in $(properties_of_type string) $(properties_of_type boolean) $(properties_of_type array) $(properties_of_type object); do
+    [ "${property}" != "target" ] || continue
+    for name in "$(property_env "${property}")" "$(property_env "${property}")_0"; do
+      count=$((count + 1))
+      export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+      export "${name}=true"
+      give_step_list '{"target":"my-app"}'
+
+      run "$PWD/hooks/command"
+
+      assert_failure 1
+      assert_line --partial "Error: The job sets ${name}, an option this step does not give."
+      refute_output --partial "cli received"
+      unset "${name}"
+    done
+  done
+  [ "${count}" -gt 20 ]
+}
+
+@test "names the option and where it goes, and never its value" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_SERVICE="a-value-nobody-prints"
+  give_step_list '{"target":"my-app"}'
+
+  run "$PWD/hooks/command"
+
+  assert_failure 1
+  assert_output "^^^ +++
+Error: The job sets BUILDKITE_PLUGIN_FJALL_DEPLOY_SERVICE, an option this step does not give. Put the option under the plugin in your pipeline file, or take the variable away. The value given is not repeated here. Nothing was changed."
+}
+
+@test "stops before the deploy token is read" {
+  unset FJALL_API_KEY
+  printf '#!/usr/bin/env bash\necho "buildkite-agent ran: $*"\n' > "$BATS_TEST_TMPDIR/buildkite-agent"
+  chmod +x "$BATS_TEST_TMPDIR/buildkite-agent"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_VERBOSE="true"
+  give_step_list '{"target":"my-app"}'
+
+  PATH="$BATS_TEST_TMPDIR:${PATH}" run "$PWD/hooks/command"
+
+  assert_failure 1
+  refute_output --partial "Fetching FJALL_API_KEY"
+  refute_output --partial "buildkite-agent ran"
+  refute_output --partial "installed fjall"
+
+  unset BUILDKITE_PLUGIN_FJALL_DEPLOY_VERBOSE
+  PATH="$BATS_TEST_TMPDIR:${PATH}" run "$PWD/hooks/command"
+
+  assert_line --partial "Fetching FJALL_API_KEY"
+}
+
+@test "refuses an item beside a list the step gives" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS_0="A=1"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS_1="B=2"
+  give_step_list '{"build-args":["A=1"],"target":"my-app"}'
+
+  run "$PWD/hooks/command"
+
+  assert_failure 1
+  assert_line --partial "The job sets BUILDKITE_PLUGIN_FJALL_DEPLOY_BUILD_ARGS_1,"
+}
+
+@test "refuses a name that only a value in the list holds" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_VERBOSE="true"
+  give_step_list '{"service":"\"verbose\":true","target":"my-app"}'
+
+  run "$PWD/hooks/command"
+
+  assert_failure 1
+  assert_line --partial "The job sets BUILDKITE_PLUGIN_FJALL_DEPLOY_VERBOSE,"
+}
+
+# An agent before v4 sets a name with `__` in it under a single `_` too.
+@test "takes an option under either name the agent gives a double hyphen" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_SKIP_BUILD="true"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_SKIP__BUILD="true"
+  give_step_list '{"skip--build":true,"target":"my-app"}'
+
+  run "$PWD/hooks/command"
+
+  assert_success
+  assert_line "cli received: ci run deploy my-app --non-interactive --skip-build"
+}
+
+@test "refuses a step whose list did not reach the plugin, a target in the job included" {
+  local target
+  for target in "" "my-app"; do
+    unset BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET
+    [ -z "${target}" ] || export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="${target}"
+    give_step_list ""
+
+    run "$PWD/hooks/command"
+
+    assert_failure 1
+    assert_line "Error: The Buildkite agent didn't give the plugin this step's list of options, so the plugin can't check where each option came from. Either the agent is from before February 2021, so update it, or an option in this step has no value, so give it one or take it out. Nothing was changed."
+  done
+}
+
+@test "refuses a list it cannot read, and never prints it" {
+  local list
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  for list in '{"target":"my-app"' '{"target"}' '{"target":}' '{"target":my-app}' '{"target":"my-app"]' '{"target":"my-app","service"}' '"my-app"' '[' '{"target":"my-app"} x' '{"target":"my-app\'; do
+    give_step_list "${list}"
+
+    run "$PWD/hooks/command"
+
+    assert_failure 1
+    assert_output "^^^ +++
+Error: The step's list of options, which the Buildkite agent gives the plugin, could not be read. Nothing was changed."
+  done
+}
+
+@test "asks a step that gives no option at all for its target" {
+  local list
+  for list in '{}' 'null'; do
+    give_step_list "${list}"
+
+    run "$PWD/hooks/command"
+
+    assert_failure 1
+    assert_line "Error: 'target' is required"
+  done
+}
+
+# The agent gives each use of the plugin its own options, for that use's hook
+# alone, and carries on only what the hook changed.
+@test "takes a second use in one step, whose options are not the first's" {
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-app"
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_VERBOSE="true"
+  give_step_list '{"target":"my-app","verbose":true}'
+
+  run_hook_through_agent_wrapper
+
+  assert_success
+  assert_line "cli received: ci run deploy my-app --non-interactive --verbose"
+  run bash -c 'grep -vxFf "$1" "$2" | grep "^BUILDKITE_PLUGIN_"' _ "$BATS_TEST_TMPDIR/env-before" "$BATS_TEST_TMPDIR/env-after"
+  assert_failure
+  assert_output ""
+
+  unstub node
+  unstub npm
+  unstub fjall
+  stub_agent_tools
+  unset BUILDKITE_PLUGIN_FJALL_DEPLOY_VERBOSE
+  export BUILDKITE_PLUGIN_FJALL_DEPLOY_TARGET="my-other-app"
+  give_step_list '{"target":"my-other-app"}'
+
+  run_hook_through_agent_wrapper
+
+  assert_success
+  assert_line "cli received: ci run deploy my-other-app --non-interactive"
 }

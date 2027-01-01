@@ -115,6 +115,128 @@ refuse() {
 }
 not_repeated="The value given is not repeated here."
 
+# Every option comes from the step. The agent hands the hook the step's whole
+# list as JSON in BUILDKITE_PLUGIN_CONFIGURATION, and a variable for each
+# option in it, so a variable under the plugin's prefix that the list doesn't
+# give is refused. The list is read in bash, since Node may not be on the
+# agent yet, and for its names alone. A name is built as the agent builds it
+# (agent v3.138.0's agent/plugin/plugin.go, read 2027-01-01): upper case, with
+# `_` for each `-` and each white space character, an item's number after a
+# list and the key after a map. Where that leaves `__`, agents before v4 set
+# the name with a single `_` too, and agents before v3.48.0 set only that one.
+step_option_names=$'\n'
+add_step_option() {
+  local name="$1"
+  step_option_names+="${name}"$'\n'
+  while [[ "${name}" == *__* ]]; do name="${name//__/_}"; done
+  step_option_names+="${name}"$'\n'
+}
+
+# Takes the JSON string at the front of step_list into step_text, white space
+# escapes as a space and any other escape as `?`, which no option's name holds.
+take_step_string() {
+  local chunk
+  step_text=""
+  step_list="${step_list:1}"
+  while :; do
+    chunk="${step_list%%[\"\\]*}"
+    step_text+="${chunk}"
+    step_list="${step_list:${#chunk}}"
+    case "${step_list}" in
+      \"*) step_list="${step_list:1}"; return 0 ;;
+      \\[tnrf]*) step_text+=" "; step_list="${step_list:2}" ;;
+      \\u*) step_text+="?"; step_list="${step_list:6}" ;;
+      \\?*) step_text+="?"; step_list="${step_list:2}" ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
+# Adds the name of each option in step_list. Returns 1 for a list it can't read.
+read_step_options() {
+  local depth=0 want=value current="BUILDKITE_PLUGIN_FJALL_DEPLOY" word
+  local -a kind base item
+  while [ -n "${step_list}" ]; do
+    case "${step_list:0:1}" in
+      [[:space:]]) step_list="${step_list:1}" ;;
+      ":")
+        [ "${want}" = colon ] || return 1
+        want=value
+        step_list="${step_list:1}"
+        ;;
+      "{" | "[")
+        [ "${want}" = value ] || return 1
+        depth=$((depth + 1))
+        base[depth]="${current}"
+        kind[depth]=map
+        want=key
+        if [ "${step_list:0:1}" = "[" ]; then
+          kind[depth]=list
+          item[depth]=0
+          current="${current}_0"
+          want=value
+        fi
+        step_list="${step_list:1}"
+        ;;
+      "}" | "]")
+        case "${kind[depth]-}${step_list:0:1}${want}" in
+          "map}next" | "map}key" | "list]next" | "list]value") ;;
+          *) return 1 ;;
+        esac
+        depth=$((depth - 1))
+        want=next
+        step_list="${step_list:1}"
+        ;;
+      ",")
+        [ "${want}" = next ] && [ "${depth}" -gt 0 ] || return 1
+        want=key
+        if [ "${kind[depth]}" = list ]; then
+          item[depth]=$((item[depth] + 1))
+          current="${base[depth]}_${item[depth]}"
+          want=value
+        fi
+        step_list="${step_list:1}"
+        ;;
+      \")
+        take_step_string || return 1
+        if [ "${want}" = key ]; then
+          current="${base[depth]}_$(printf '%s' "${step_text}" | tr 'a-z -' 'A-Z__')"
+          want=colon
+        elif [ "${want}" = value ] && [ "${depth}" -gt 0 ]; then
+          add_step_option "${current}"
+          want=next
+        else
+          return 1
+        fi
+        ;;
+      *)
+        [ "${want}" = value ] && [ "${depth}" -gt 0 ] || return 1
+        word="${step_list%%[],\}[:space:]]*}"
+        [[ "${word}" =~ ^(true|false|-?[0-9][0-9.eE+-]*)$ ]] || return 1
+        add_step_option "${current}"
+        step_list="${step_list:${#word}}"
+        want=next
+        ;;
+    esac
+  done
+  [ "${depth}" -eq 0 ] && [ "${want}" = next ]
+}
+
+# A step that gives no option at all has an empty list, and meets the missing
+# target's refusal below.
+step_list="${BUILDKITE_PLUGIN_CONFIGURATION:-}"
+if [ -z "${step_list}" ]; then
+  refuse "The Buildkite agent didn't give the plugin this step's list of options, so the plugin can't check where each option came from. Either the agent is from before February 2021, so update it, or an option in this step has no value, so give it one or take it out. Nothing was changed."
+fi
+if [ "${step_list}" != "null" ] && ! read_step_options; then
+  refuse "The step's list of options, which the Buildkite agent gives the plugin, could not be read. Nothing was changed."
+fi
+for name in ${!BUILDKITE_PLUGIN_FJALL_DEPLOY_@}; do
+  if [[ "${step_option_names}" != *$'\n'"${name}"$'\n'* ]]; then
+    refuse "The job sets ${name}, an option this step does not give. Put the option under the plugin in your pipeline file, or take the variable away. ${not_repeated} Nothing was changed."
+  fi
+done
+
 # A boolean property is exactly `true` or `false`, which is what the agent
 # hands a hook for any YAML boolean, `True` and `TRUE` included (read in agent
 # v3.138.0's source, 2026-10-08), and the only kind plugin.yml declares. A

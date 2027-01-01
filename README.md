@@ -206,7 +206,9 @@ The colon matters: without it, a variable set to an empty string stays empty, wh
 
 A `build-args`, `build-secrets` or `remediate` value that is not a YAML list of non-empty strings is refused too: a single string other than `-` (an empty one included), a list with an empty item, or a map. A `-` item inside a list is refused as flag-shaped.
 
-A property written with no value at all (`image-tag:` with nothing after it) is a YAML null, which agent v3.138.0 cannot pass to a plugin. When a job reaches the agent with one, the agent warns `Error configuring plugin environment` and passes the plugin none of its properties, so the step stops for want of a `target`.
+A property written with no value at all (`image-tag:` with nothing after it) is a YAML null, which agent v3.138.0 cannot pass to a plugin. When a job reaches the agent with one, the agent warns `Error configuring plugin environment` and passes the plugin none of its properties, so the step stops and says to give the option a value or take it out.
+
+Give every property under the plugin in your pipeline file. The plugin stops when the job carries a variable whose name starts with `BUILDKITE_PLUGIN_FJALL_DEPLOY_` for a property the step doesn't give, and names the variable without its value. It stops too on an agent from before February 2021, which doesn't tell the plugin what the step gave. Before this check, such a variable set the property.
 
 The plugin's hook runs itself as a child of the shell the agent sources it into, so it leaves the job's environment and working directory as it found them: the hooks after it, and the step's artifact upload, start in the job's own directory with the job's own environment, `working-directory` moves only the plugin's own run, and a Node the plugin bootstraps is on no later hook's `PATH`. A `BASH_ENV` the job sets is read twice for the hook, once by each of the two shells.
 
